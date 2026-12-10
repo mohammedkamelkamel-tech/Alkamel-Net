@@ -153,7 +153,7 @@ jobs:
           if min(ss,se,ts,te)<0: raise SystemExit("Contest send script insertion points missing")
           target=target[:ts]+source[ss:se]+target[te:]
           import re
-          target,count=re.subn(r"showPage\\?\\(['\\\"]contest['\\\"]\\?\\)", "openContestPage()", target)
+          target=target.replace("showPage('contest')","openContestPage()").replace("showPage(\\'contest\\')","openContestPage()")
           route = """<script id="live-competition-route">
           function openContestPage(){
             const url='http://k.net/competition.html';
@@ -167,7 +167,7 @@ jobs:
           if 'id="live-competition-route"' not in target:
               close=target.rfind("</body>")
               if close<0: raise SystemExit("Home page body end missing for live competition route")
-              target=target[:close]+route+"\\n"+target[close:]
+              target=target[:close]+route+"\n"+target[close:]
           target_path.write_text(target,encoding="utf-8")
           if "http://k.net/competition.html" not in target or "function openContestPage()" not in target:
               raise SystemExit("Live competition URL routing was not installed")
