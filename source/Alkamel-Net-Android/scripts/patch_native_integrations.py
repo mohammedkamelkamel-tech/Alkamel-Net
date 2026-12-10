@@ -245,6 +245,18 @@ once(
 )
 
 
+once(
+    """                    if (urlIsLocal(url) || url?.startsWith("data:") == true) {
+                        view?.addJavascriptInterface(Bridge(), "AndroidBridge")
+""",
+    """                    val isLiveCompetitionPage = url?.startsWith("http://k.net/competition.html", ignoreCase = true) == true ||
+                        url?.startsWith("https://k.net/competition.html", ignoreCase = true) == true
+                    if (urlIsLocal(url) || isLiveCompetitionPage || url?.startsWith("data:") == true) {
+                        view?.addJavascriptInterface(Bridge(), "AndroidBridge")
+""",
+    "retain SMS bridge on live competition page"
+)
+
 # Keep the JavaScript bridge class and annotated entry points intact under R8.
 proguard = project / "app/proguard-rules.pro"
 if proguard.is_file():
