@@ -498,7 +498,8 @@ body{background:radial-gradient(ellipse at 50% -12%,#0d4a78 0,transparent 39%),l
 <div><small>رقم الإرسال</small><strong><bdi dir="ltr">772072056</bdi></strong></div>
 <div><small>نص رسالة SMS</small><strong id="contestSmsPreview">ج----</strong></div>
 </div>
-<button type="button" class="btn contest-submit-btn" id="contestSendButton" onclick="submitContestAnswer()">📩 إرسال الإجابة عبر SMS</button>
+<button type="button" class="btn contest-submit-btn" id="contestSendButton" onclick="submitContestAnswer()">تأكيد إرسال الإجابة</button>
+<div id="contestConfirmBackdrop" hidden style="position:fixed;inset:0;z-index:9999;background:#000b;display:flex;align-items:center;justify-content:center;padding:20px"><div role="dialog" aria-modal="true" aria-labelledby="contestConfirmTitle" style="width:min(100%,380px);padding:22px;border-radius:20px;background:#10243c;border:1px solid #32b8df;box-shadow:0 20px 60px #0009;text-align:center"><h3 id="contestConfirmTitle" style="margin:0 0 12px;color:#ffe28a">تأكيد إرسال الإجابة</h3><p style="line-height:1.8;color:#d9e8f5">سيتم إرسال إجابتك برسالة نصية إلى الرقم <bdi dir="ltr">772072056</bdi>.</p><div id="contestConfirmSms" style="padding:12px;margin:12px 0;border:1px dashed #2ac5ea;border-radius:12px;color:#72f0c8;font-size:22px;font-weight:800;direction:ltr">ج----</div><div style="display:flex;gap:10px"><button type="button" class="btn secondary" style="flex:1" onclick="closeContestConfirm()">إلغاء</button><button type="button" class="btn contest-submit-btn" style="flex:1" onclick="confirmContestSend()">تأكيد الإرسال</button></div></div></div>
 <div class="notice query-refresh-notice" id="contestNotice" role="status" aria-live="polite">أدخل الإجابة بالأرقام فقط ثم اضغط إرسال.</div>
 <div class="contest-history" id="contestHistory" hidden></div>
 </div>
@@ -863,8 +864,12 @@ window.initContestPage=function(){
     }).catch(()=>{});
   }
 };
+window.closeContestConfirm=function(){
+  const modal=el('contestConfirmBackdrop');
+  if(modal)modal.hidden=true;
+};
 window.submitContestAnswer=function(){
-  const input=el('contestAnswerInput'),hint=el('contestInputHint'),btn=el('contestSendButton');
+  const input=el('contestAnswerInput'),hint=el('contestInputHint');
   if(!input)return;
   const digits=normalizeContestDigits(input.value);
   input.value=digits;
@@ -876,18 +881,36 @@ window.submitContestAnswer=function(){
     return;
   }
   if(hint)hint.textContent='';
+  const preview=el('contestConfirmSms');
+  if(preview)preview.textContent='ج'+digits;
+  const modal=el('contestConfirmBackdrop');
+  if(!modal){
+    setContestNotice('تعذر فتح نافذة التأكيد. أغلق المسابقة وافتحها مرة أخرى.','error');
+    return;
+  }
+  modal.hidden=false;
+};
+window.confirmContestSend=function(){
+  const input=el('contestAnswerInput'),btn=el('contestSendButton');
+  const digits=normalizeContestDigits(input&&input.value);
+  if(!digits){
+    closeContestConfirm();
+    setContestNotice('يرجى إدخال الإجابة بالأرقام فقط قبل الإرسال.','error');
+    return;
+  }
+  closeContestConfirm();
   const smsBody='ج'+digits;
-  if(window.AndroidBridge&&typeof AndroidBridge.sendContestSms==='function'){
-    if(btn)btn.disabled=true;
-    setContestNotice('جارٍ تجهيز إرسال الرسالة ('+smsBody+') إلى '+CONTEST_PHONE+'…','sending');
-    try{
-      AndroidBridge.sendContestSms(digits);
-    }catch(e){
-      if(btn)btn.disabled=false;
-      setContestNotice('تعذر بدء إرسال الرسالة. حاول مرة أخرى.','error');
-    }
-  }else{
-    location.href='sms:'+CONTEST_PHONE+'?body='+encodeURIComponent(smsBody);
+  if(!window.AndroidBridge||typeof window.AndroidBridge.sendContestSms!=='function'){
+    setContestNotice('تعذر الاتصال بخدمة الإرسال داخل التطبيق. تأكد من استخدام النسخة الرسمية المحدثة.','error');
+    return;
+  }
+  if(btn)btn.disabled=true;
+  setContestNotice('جارٍ إرسال الإجابة ('+smsBody+') إلى '+CONTEST_PHONE+'…','sending');
+  try{
+    window.AndroidBridge.sendContestSms(digits);
+  }catch(e){
+    if(btn)btn.disabled=false;
+    setContestNotice('تعذر بدء إرسال الرسالة. تحقق من صلاحية الرسائل النصية ثم حاول مجدداً.','error');
   }
 };
 window.onContestSmsResult=function(status,message,smsBody){
