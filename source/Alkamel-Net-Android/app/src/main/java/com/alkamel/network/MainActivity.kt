@@ -2,6 +2,7 @@ package com.alkamel.network
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.DownloadManager
 import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
@@ -27,6 +28,7 @@ import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -42,6 +44,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.URLUtil
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -143,6 +146,40 @@ class MainActivity : Activity() {
             settings.setRenderPriority(android.webkit.WebSettings.RenderPriority.HIGH)
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
                 settings.offscreenPreRaster = true
+            }
+            setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                runOnUiThread {
+                    val uri = runCatching { Uri.parse(url) }.getOrNull()
+                    val host = uri?.host
+                    val serviceHost = host == "30.30.30.30" || host == "30.10.10.10"
+                    if (uri == null || uri.scheme !in setOf("http", "https") || !serviceHost) {
+                        Toast.makeText(this@MainActivity, "رابط التنزيل غير مسموح به", Toast.LENGTH_LONG).show()
+                        return@runOnUiThread
+                    }
+                    try {
+                        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                            .replace(Regex("[\\\\/:*?\\"<>|]"), "_")
+                            .take(120)
+                            .ifBlank { "download" }
+                        val request = DownloadManager.Request(uri).apply {
+                            setTitle(fileName)
+                            setDescription("تنزيل من شبكة الكامل")
+                            setMimeType(mimeType)
+                            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                            setAllowedOverMetered(true)
+                            setAllowedOverRoaming(true)
+                            addRequestHeader("User-Agent", userAgent ?: settings.userAgentString)
+                            CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
+                        }
+                        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+                        manager.enqueue(request)
+                        Toast.makeText(this@MainActivity, "بدأ التنزيل. ستجده في مجلد التنزيلات", Toast.LENGTH_LONG).show()
+                    } catch (e: Exception) {
+                        Log.e("AlkamelNet", "Download enqueue failed", e)
+                        Toast.makeText(this@MainActivity, "تعذر بدء التنزيل", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
