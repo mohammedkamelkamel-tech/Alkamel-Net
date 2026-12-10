@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from pathlib import Path
+import re
 import sys
 
 project = Path(sys.argv[1])
@@ -284,35 +285,17 @@ once(
 )
 
 # Route every external navigation from Card.html through Android's app-link resolver.
-navigation_old = """                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    val uri = request?.url ?: return false
-                    if (uri.host == "appassets.androidplatform.net" && uri.scheme == "https") return false
-                    if (uri.scheme == "http" && uri.host in allowedHosts) return false
-                    if (uri.scheme == "https" && uri.host == "wa.me" &&
-                        uri.path == "/96772072056") {
-                        try {
-                            startActivity(Intent(Intent.ACTION_VIEW, uri))
-                        } catch (e: Exception) {
-                            Log.e("AlkamelNet", "Unable to open WhatsApp contact", e)
-                            Toast.makeText(this@MainActivity, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show()
-                        }
-                        return true
-                    }
-                    Log.w("AlkamelNet", "Blocked navigation: $uri")
-                    return true
-                }
-"""
+navigation_pattern = r'                override fun shouldOverrideUrlLoading\\(view: WebView\\?, request: WebResourceRequest\\?\\): Boolean \\{.*?\\n                \\}'
 navigation_new = """                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
                     if (request.isForMainFrame.not()) return false
                     if (isInternalWebUrl(uri)) return false
                     return handleExternalNavigation(uri)
-                }
-"""
-if navigation_old in s:
-    s = s.replace(navigation_old, navigation_new, 1)
-elif navigation_new not in s:
-    raise SystemExit("Could not replace main WebView navigation handler")
+                }"""
+s, nav_count = re.subn(navigation_pattern, lambda _: navigation_new, s, count=1, flags=re.S)
+if nav_count != 1:
+    if navigation_new not in s:
+        raise SystemExit("Could not replace main WebView navigation handler")
 
 helpers = r'''    private fun isInternalWebUrl(uri: Uri): Boolean {
         val scheme = uri.scheme?.lowercase().orEmpty()
