@@ -78,7 +78,18 @@ popup = r'''                override fun onCreateWindow(
                 ): Boolean {
                     val message = resultMsg ?: return false
                     val transport = message.obj as? WebView.WebViewTransport ?: return false
-                    val popup = WebView(this@MainActivity).apply {
+                    val hitUrl = view?.hitTestResult?.extra
+                    if (!hitUrl.isNullOrBlank()) {
+                        val hitUri = runCatching { Uri.parse(hitUrl) }.getOrNull()
+                        if (hitUri != null && handleExternalNavigation(hitUri)) return false
+                    }
+                    lateinit var popup: WebView
+                    fun disposePopup() {
+                        runCatching { root.removeView(popup) }
+                        runCatching { popup.stopLoading() }
+                        runCatching { popup.destroy() }
+                    }
+                    popup = WebView(this@MainActivity).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.javaScriptCanOpenWindowsAutomatically = true
@@ -90,28 +101,26 @@ popup = r'''                override fun onCreateWindow(
                             ): Boolean {
                                 val uri = request?.url ?: return false
                                 val scheme = uri.scheme?.lowercase().orEmpty()
-                                if (scheme == "about" || scheme == "javascript") return false
-                                if ((scheme == "http" || scheme == "https") && uri.host?.lowercase()?.let { it in allowedHosts } == true) {
-                                    runOnUiThread { if (!isFinishing && !isDestroyed) web.loadUrl(uri.toString()) }
+                                if (scheme == "about" || scheme == "javascript" || scheme == "data") return false
+                                if (isInternalWebUrl(uri)) {
+                                    runOnUiThread {
+                                        if (!isFinishing && !isDestroyed) web.loadUrl(uri.toString())
+                                        disposePopup()
+                                    }
                                     return true
                                 }
-                                try {
-                                    val intent = if (scheme == "intent") {
-                                        Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
-                                    } else {
-                                        Intent(Intent.ACTION_VIEW, uri)
-                                    }
-                                    this@MainActivity.startActivity(intent)
-                                } catch (e: Exception) {
-                                    Log.w("AlkamelNet", "Unable to open card purchase external target: $uri", e)
-                                    Toast.makeText(this@MainActivity, "تعذر فتح تطبيق المحفظة. تأكد من تثبيته ثم حاول مرة أخرى.", Toast.LENGTH_LONG).show()
-                                } finally {
-                                    popupView?.post { popupView?.stopLoading(); popupView?.destroy() }
-                                }
-                                return true
+                                val handled = handleExternalNavigation(uri)
+                                if (handled) popup.post { disposePopup() }
+                                return handled
+                            }
+                        }
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onCloseWindow(window: WebView?) {
+                                disposePopup()
                             }
                         }
                     }
+                    root.addView(popup, FrameLayout.LayoutParams(1, 1))
                     transport.webView = popup
                     message.sendToTarget()
                     return true
@@ -234,6 +243,126 @@ once(
 """,
     "contest SMS receiver cleanup"
 )
+
+
+# Keep the JavaScript bridge class and annotated entry points intact under R8.
+proguard = project / "app/proguard-rules.pro"
+if proguard.is_file():
+    p = proguard.read_text(encoding="utf-8")
+    keep = "\n# WebView JavaScript bridge: names and methods are called reflectively by JavaScript.\n-keep class com.alkamel.network.MainActivity$Bridge { *; }\n-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }\n"
+    if "MainActivity$Bridge" not in p:
+        proguard.write_text(p + keep, encoding="utf-8")
+
+# Ensure that the bridge is really visible to the page; recover once if WebView
+# attached the interface after navigation or R8 changed reflective members.
+once(
+    "    private var contestSmsReceiverRegistered = false\n",
+    "    private var contestSmsReceiverRegistered = false\n    private var bridgeRecoveryAttempted = false\n",
+    "bridge recovery state"
+)
+once(
+    """                    super.onPageFinished(view, url)
+                    showLoading(false)
+                    Log.i("AlkamelNet", "Page finished: $url")
+""",
+    """                    super.onPageFinished(view, url)
+                    showLoading(false)
+                    Log.i("AlkamelNet", "Page finished: $url")
+                    if (urlIsLocal(url)) {
+                        view?.evaluateJavascript("(typeof window.AndroidBridge !== 'undefined' && typeof window.AndroidBridge.sendContestSms === 'function')") { available ->
+                            if (available != "true" && !bridgeRecoveryAttempted && !isFinishing && !isDestroyed) {
+                                bridgeRecoveryAttempted = true
+                                Log.e("AlkamelNet", "Contest JavaScript bridge missing; reattaching and reloading local page once")
+                                view?.addJavascriptInterface(Bridge(), "AndroidBridge")
+                                view?.post { view?.reload() }
+                            } else if (available == "true") {
+                                bridgeRecoveryAttempted = false
+                            }
+                        }
+                    }
+""",
+    "JavaScript bridge availability check"
+)
+
+# Route every external navigation from Card.html through Android's app-link resolver.
+navigation_old = """                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val uri = request?.url ?: return false
+                    if (uri.host == "appassets.androidplatform.net" && uri.scheme == "https") return false
+                    if (uri.scheme == "http" && uri.host in allowedHosts) return false
+                    if (uri.scheme == "https" && uri.host == "wa.me" &&
+                        uri.path == "/96772072056") {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        } catch (e: Exception) {
+                            Log.e("AlkamelNet", "Unable to open WhatsApp contact", e)
+                            Toast.makeText(this@MainActivity, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show()
+                        }
+                        return true
+                    }
+                    Log.w("AlkamelNet", "Blocked navigation: $uri")
+                    return true
+                }
+"""
+navigation_new = """                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val uri = request?.url ?: return false
+                    if (request.isForMainFrame.not()) return false
+                    if (isInternalWebUrl(uri)) return false
+                    return handleExternalNavigation(uri)
+                }
+"""
+if navigation_old in s:
+    s = s.replace(navigation_old, navigation_new, 1)
+elif navigation_new not in s:
+    raise SystemExit("Could not replace main WebView navigation handler")
+
+helpers = r'''    private fun isInternalWebUrl(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase().orEmpty()
+        return (scheme == "https" && host == "appassets.androidplatform.net") ||
+            ((scheme == "http" || scheme == "https") && host in allowedHosts)
+    }
+
+    private fun handleExternalNavigation(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme.isBlank() || scheme in setOf("about", "javascript", "data", "blob")) return false
+        if (isInternalWebUrl(uri)) return false
+        try {
+            val intent = if (scheme == "intent") {
+                Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+            } else {
+                Intent(Intent.ACTION_VIEW, uri)
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            Log.i("AlkamelNet", "Opened external target: $uri")
+            return true
+        } catch (e: Exception) {
+            Log.w("AlkamelNet", "External app link failed: $uri", e)
+            val fallback = runCatching {
+                if (scheme == "intent") Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                    .getStringExtra("browser_fallback_url") else null
+            }.getOrNull()
+            if (!fallback.isNullOrBlank()) {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fallback)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    return true
+                } catch (fallbackError: Exception) {
+                    Log.w("AlkamelNet", "Browser fallback failed: $fallback", fallbackError)
+                }
+            }
+            runOnUiThread {
+                Toast.makeText(this, "تعذر فتح تطبيق المحفظة أو الرابط المطلوب. تأكد من تثبيت المحفظة.", Toast.LENGTH_LONG).show()
+            }
+            return true
+        }
+    }
+
+'''
+if "private fun handleExternalNavigation(uri: Uri)" not in s:
+    anchor = "    private fun loadHome() {\n"
+    if anchor not in s: raise SystemExit("Could not locate helper insertion point")
+    s = s.replace(anchor, helpers + anchor, 1)
+
 
 main.write_text(s, encoding="utf-8")
 check = main.read_text(encoding="utf-8")
