@@ -76,7 +76,8 @@ popup = r'''                override fun onCreateWindow(
                     isUserGesture: Boolean,
                     resultMsg: android.os.Message?
                 ): Boolean {
-                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                    val message = resultMsg ?: return false
+                    val transport = message.obj as? WebView.WebViewTransport ?: return false
                     val popup = WebView(this@MainActivity).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
@@ -112,7 +113,7 @@ popup = r'''                override fun onCreateWindow(
                         }
                     }
                     transport.webView = popup
-                    resultMsg.sendToTarget()
+                    message.sendToTarget()
                     return true
                 }
 '''
