@@ -153,14 +153,11 @@ class MainActivity : Activity() {
             setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                 runOnUiThread {
                     val uri = runCatching { Uri.parse(url) }.getOrNull()
-                    val host = uri?.host?.lowercase()
-                    // Downloads may be served by the private media servers or the
-                    // network's own portal domains (k.net / k.com), not only raw IPs.
-                    val serviceHost = host == "30.30.30.30" || host == "30.10.10.10" ||
-                        host == "k.net" || host?.endsWith(".k.net") == true ||
-                        host == "k.com" || host?.endsWith(".k.com") == true
-                    if (uri == null || uri.scheme !in setOf("http", "https") || !serviceHost) {
-                        Toast.makeText(this@MainActivity, "رابط التنزيل غير مسموح به", Toast.LENGTH_LONG).show()
+                    // Accept download URLs from any website or server. The listener
+                    // is invoked only when WebView reports a downloadable response;
+                    // keep the scheme restriction to avoid unsafe non-web protocols.
+                    if (uri == null || uri.scheme !in setOf("http", "https")) {
+                        Toast.makeText(this@MainActivity, "رابط التنزيل غير صالح", Toast.LENGTH_LONG).show()
                         return@runOnUiThread
                     }
                     try {
