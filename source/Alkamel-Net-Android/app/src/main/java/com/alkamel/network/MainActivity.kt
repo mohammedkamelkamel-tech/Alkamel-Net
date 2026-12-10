@@ -120,7 +120,7 @@ class MainActivity : Activity() {
     private var localFallbackAttempted = false
     private var pendingPageAfterHome: String? = null
     @Volatile private var backgroundedAtMs: Long = 0L
-    private val allowedHosts = setOf("k.com", "30.30.30.30", "30.10.10.10", "10.10.10.10")
+    private val allowedHosts = setOf("k.com", "k.net", "30.30.30.30", "30.10.10.10", "10.10.10.10")
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
