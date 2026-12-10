@@ -285,7 +285,7 @@ once(
 )
 
 # Route every external navigation from Card.html through Android's app-link resolver.
-navigation_pattern = r'                override fun shouldOverrideUrlLoading\\(view: WebView\\?, request: WebResourceRequest\\?\\): Boolean \\{.*?\\n                \\}'
+navigation_pattern = r'                override fun shouldOverrideUrlLoading\(view: WebView\?, request: WebResourceRequest\?\): Boolean \{.*?\n                \}'
 navigation_new = """                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
                     if (request.isForMainFrame.not()) return false
