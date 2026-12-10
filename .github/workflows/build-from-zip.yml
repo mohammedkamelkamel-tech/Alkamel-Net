@@ -114,7 +114,7 @@ jobs:
           if min(ss,se,ts,te)<0: raise SystemExit("Contest send script insertion points missing")
           target=target[:ts]+source[ss:se]+target[te:]
           target_path.write_text(target,encoding="utf-8")
-          for marker in ('id="contestConfirmBackdrop"','تأكيد إرسال الإجابة','function confirmContestSend','window.AndroidBridge.sendContestSms'):
+          for marker in ('id="contestConfirmBackdrop"','تأكيد إرسال الإجابة','window.confirmContestSend=function','window.AndroidBridge.sendContestSms'):
               if marker not in target: raise SystemExit("Contest integration check failed: "+marker)
           if 'إرسال الإجابة عبر SMS</button>' in target:
               raise SystemExit("Old contest button label remains")
