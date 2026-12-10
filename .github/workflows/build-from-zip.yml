@@ -89,6 +89,29 @@ jobs:
               if marker not in target: raise SystemExit("Home merge check failed: "+marker)
           print("PASS - reference home layout merged; original application scripts and native integration preserved")
           PY
+      - name: Fix card purchase page native navigation
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - "$PROJECT_DIR/app/src/main/assets/home.html" "$PROJECT_DIR/app/src/main/java/com/alkamel/network/MainActivity.kt" <<'PY'
+          import pathlib,re,sys
+          home_path,main_path=map(pathlib.Path,sys.argv[1:])
+          home=home_path.read_text(encoding="utf-8")
+          pattern=r"function\\s+openCardPurchase\\s*\\(\\s*\\)\\s*\\{[^}]*\\}"
+          replacement="function openCardPurchase(){const url='http://k.net/Card.html';if(window.AndroidBridge&&typeof AndroidBridge.openUrl==='function'){AndroidBridge.openUrl(url);return;}location.href=url;}"
+          home_new,count=re.subn(pattern,lambda _:replacement,home,count=1,flags=re.S)
+          if count!=1: raise SystemExit("Could not patch openCardPurchase handler in packaged home page")
+          if "AndroidBridge.openUrl(url)" not in home_new: raise SystemExit("Card purchase native navigation validation failed")
+          home_path.write_text(home_new,encoding="utf-8")
+          main=main_path.read_text(encoding="utf-8")
+          host_pattern=r'(private\\s+val\\s+allowedHosts\\s*=\\s*setOf\\()'
+          if "k.net" not in main:
+              main_new,count=re.subn(host_pattern,lambda m:m.group(1)+'"k.net", ',main,count=1)
+              if count!=1: raise SystemExit("Could not add k.net to native allowed hosts")
+              main=main_new
+              main_path.write_text(main,encoding="utf-8")
+          print("PASS - card purchase opens through native WebView URL handler")
+          PY
       - name: Merge contest confirmation UI and reliable send action
         shell: bash
         run: |
