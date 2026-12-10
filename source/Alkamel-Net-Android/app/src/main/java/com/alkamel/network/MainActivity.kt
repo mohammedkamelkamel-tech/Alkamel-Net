@@ -251,15 +251,19 @@ class MainActivity : Activity() {
                     if (uri.scheme == "http" && uri.host in allowedHosts) return false
                     if (uri.scheme == "https" && uri.host == "wa.me" &&
                         uri.path == "/967772072056") {
-                        try {
-                            startActivity(Intent(Intent.ACTION_VIEW, uri))
-                        } catch (e: Exception) {
-                            Log.e("AlkamelNet", "Unable to open WhatsApp contact", e)
-                            Toast.makeText(this@MainActivity, "تعذر فتح واتساب", Toast.LENGTH_SHORT).show()
-                        }
+                        openExternalAppLink(uri)
                         return true
                     }
-                    Log.w("AlkamelNet", "Blocked navigation: $uri")
+                    // Wallet applications use Android deep links (custom schemes or
+                    // intent:// URLs). Open them outside WebView only after a user tap.
+                    if (request.hasGesture() &&
+                        (uri.scheme == "intent" ||
+                            (uri.scheme !in setOf("http", "https", "file", "data", "javascript", "about")) ||
+                            (uri.scheme in setOf("http", "https") && uri.host !in allowedHosts))) {
+                        openExternalAppLink(uri)
+                        return true
+                    }
+                    Log.w("AlkamelNet", "Blocked navigation without an allowed user action: $uri")
                     return true
                 }
 
@@ -1155,6 +1159,43 @@ class MainActivity : Activity() {
         voiceSocket = null
     }
 
+
+    /**
+     * Launch a wallet or other user-selected external app link.
+     * Supports intent:// links, custom wallet URI schemes and verified web app links.
+     */
+    private fun openExternalAppLink(uri: Uri) {
+        try {
+            val intent = if (uri.scheme.equals("intent", ignoreCase = true)) {
+                Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).apply {
+                    component = null
+                    selector = null
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else {
+                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (intent.resolveActivity(packageManager) != null) {
+                startActivity(intent)
+                return
+            }
+            val fallback = intent.getStringExtra("browser_fallback_url")
+            if (!fallback.isNullOrBlank()) {
+                val fallbackUri = Uri.parse(fallback)
+                if (fallbackUri.scheme in setOf("http", "https")) {
+                    startActivity(Intent(Intent.ACTION_VIEW, fallbackUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    return
+                }
+            }
+            Toast.makeText(this, "تطبيق المحفظة غير مثبت أو لا يدعم رابط الفتح", Toast.LENGTH_LONG).show()
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "لا يوجد تطبيق مناسب لفتح رابط المحفظة", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Log.e("AlkamelNet", "External wallet link launch failed: $uri", e)
+            Toast.makeText(this, "تعذر فتح تطبيق المحفظة", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun urlIsLocal(url: String?): Boolean = url?.startsWith("https://appassets.androidplatform.net/assets/") == true
 
     // Permit the native contest SMS bridge only on the designated competition page.
@@ -1630,7 +1671,12 @@ class MainActivity : Activity() {
                         else -> null
                     }
                     web.loadUrl(url)
-                } else Toast.makeText(this@MainActivity, "الرابط غير مسموح به داخل التطبيق", Toast.LENGTH_SHORT).show()
+                } else if (uri.scheme == "https" || uri.scheme == "intent" ||
+                    uri.scheme !in setOf("http", "file", "data", "javascript", "about")) {
+                    openExternalAppLink(uri)
+                } else {
+                    Toast.makeText(this@MainActivity, "الرابط غير مسموح به داخل التطبيق", Toast.LENGTH_SHORT).show()
+                }
             }
         }
 
