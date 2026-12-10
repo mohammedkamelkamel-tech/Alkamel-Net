@@ -8,9 +8,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
@@ -32,6 +37,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.content.pm.PackageManager
 import android.util.Log
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.webkit.CookieManager
@@ -114,7 +120,49 @@ class MainActivity : Activity() {
     private var localFallbackAttempted = false
     private var pendingPageAfterHome: String? = null
     @Volatile private var backgroundedAtMs: Long = 0L
-    private val allowedHosts = setOf("k.com", "30.30.30.30", "30.10.10.10", "10.10.10.10")
+    private val allowedHosts = setOf("k.com", "k.net", "www.k.net", "30.30.30.30", "30.10.10.10", "10.10.10.10")
+    private lateinit var downloadHelper: DirectDownloadHelper
+    private lateinit var cardPurchaseOverlay: CardPurchaseOverlay
+    private lateinit var downloadBanner: LinearLayout
+    private var downloadBannerTitle: TextView? = null
+    private var downloadBannerOpenBtn: Button? = null
+    private var pendingDownloadRequest: DirectDownloadHelper.Request? = null
+    private var pendingContestSmsDigits: String? = null
+    private var askedDownloadNotificationPermission = false
+    private val storagePermissionRequest = 7414
+    private val smsPermissionRequest = 7415
+    private val downloadNotificationPermissionRequest = 7416
+    private var smsSentReceiverRegistered = false
+    private val hideBannerRunnable = Runnable {
+        if (::downloadBanner.isInitialized) downloadBanner.visibility = View.GONE
+    }
+    private val smsSentReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ContestSmsHelper.ACTION_CONTEST_SMS_SENT) return
+            val body = intent.getStringExtra(ContestSmsHelper.EXTRA_SMS_BODY).orEmpty()
+            val digits = intent.getStringExtra(ContestSmsHelper.EXTRA_SMS_DIGITS).orEmpty()
+            if (resultCode == RESULT_OK) {
+                val msg = "تم إرسال إجابتك ($body) بنجاح إلى الرقم ${ContestSmsHelper.CONTEST_PHONE}."
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                notifyContestSmsResult("sent", msg, body)
+            } else {
+                val opened = ContestSmsHelper.openSmsAppFallback(this@MainActivity, digits)
+                if (opened) {
+                    notifyContestSmsResult(
+                        "fallback",
+                        "تعذر الإرسال المباشر عبر الشبكة؛ تم فتح تطبيق الرسائل بالرسالة ($body) لإرسالها إلى ${ContestSmsHelper.CONTEST_PHONE}.",
+                        body
+                    )
+                } else {
+                    notifyContestSmsResult(
+                        "error",
+                        "تعذر إرسال الرسالة النصية ($body). تحقق من الشريحة والرصيد ثم حاول مجدداً.",
+                        body
+                    )
+                }
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -149,6 +197,10 @@ class MainActivity : Activity() {
                     Log.d("AlkamelNet-Web", "${message.message()} -- ${message.sourceId()}:${message.lineNumber()}")
                     return true
                 }
+            }
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+                handleWebDownload(url, userAgent, contentDisposition, mimetype, this.url)
             }
             addJavascriptInterface(Bridge(), "AndroidBridge")
             webViewClient = object : WebViewClient() {
@@ -186,6 +238,16 @@ class MainActivity : Activity() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
                     if (uri.host == "appassets.androidplatform.net" && uri.scheme == "https") return false
+                    if ((uri.scheme == "http" || uri.scheme == "https") &&
+                        uri.host?.lowercase() in setOf("k.net", "www.k.net") &&
+                        uri.path?.equals("/Card.html", ignoreCase = true) == true) {
+                        runOnUiThread {
+                            if (::cardPurchaseOverlay.isInitialized) {
+                                cardPurchaseOverlay.open(uri.toString())
+                            }
+                        }
+                        return true
+                    }
                     if (uri.scheme == "http" && uri.host in allowedHosts) return false
                     if (uri.scheme == "https" && uri.host == "wa.me" &&
                         uri.path == "/967772072056") {
@@ -321,11 +383,33 @@ class MainActivity : Activity() {
                 setOnClickListener { hideError(); verifyPrivateNetworkAccess { loadHome() } }
             })
         }
+        downloadHelper = DirectDownloadHelper(this) { event -> handleDownloadEvent(event) }
+        cardPurchaseOverlay = CardPurchaseOverlay(
+            activity = this,
+            onDownloadRequested = { request -> handleDirectDownloadRequest(request) },
+            onClosed = { }
+        )
+        downloadBanner = buildDownloadBanner()
+
         root.addView(web, FrameLayout.LayoutParams(-1, -1))
         root.addView(loading, FrameLayout.LayoutParams(-1, -1))
         root.addView(errorPanel, FrameLayout.LayoutParams(-1, -1))
+        root.addView(cardPurchaseOverlay.rootView, FrameLayout.LayoutParams(-1, -1))
+        root.addView(
+            downloadBanner,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            ).apply {
+                val margin = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 12f, resources.displayMetrics).toInt()
+                setMargins(margin, margin, margin, margin)
+            }
+        )
         errorPanel.visibility = View.GONE
+        downloadBanner.visibility = View.GONE
         setContentView(root)
+        registerSmsSentReceiver()
         createEventNotificationChannel()
         showFirstRunSetupIfNeeded()
         // Initialize the hidden portal WebView only when a subscriber changes a setting.
@@ -790,6 +874,41 @@ class MainActivity : Activity() {
                 performNearbyWifiScan()
             } else {
                 runOnUiThread { if (::web.isInitialized) web.evaluateJavascript("window.onNearbyWifiResult&&window.onNearbyWifiResult({error:'يلزم السماح بإذن الموقع لعرض الشبكات القريبة'});", null) }
+            }
+            return
+        }
+        if (requestCode == storagePermissionRequest) {
+            val pending = pendingDownloadRequest
+            pendingDownloadRequest = null
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                if (pending != null) downloadHelper.startHttpDownload(pending)
+            } else {
+                Toast.makeText(this, "يلزم منح إذن التخزين لحفظ الملفات في مجلد Downloads", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        if (requestCode == smsPermissionRequest) {
+            val digits = pendingContestSmsDigits
+            pendingContestSmsDigits = null
+            if (digits.isNullOrBlank()) return
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                dispatchContestSms(digits)
+            } else {
+                val body = ContestSmsHelper.buildSmsBody(digits)
+                val opened = ContestSmsHelper.openSmsAppFallback(this, digits)
+                if (opened) {
+                    notifyContestSmsResult(
+                        "fallback",
+                        "لم يتم منح إذن الإرسال المباشر؛ تم فتح تطبيق الرسائل بالرسالة ($body) لإرسالها إلى ${ContestSmsHelper.CONTEST_PHONE}.",
+                        body
+                    )
+                } else {
+                    notifyContestSmsResult(
+                        "error",
+                        "لم يتم منح إذن إرسال الرسائل النصية وتعذر فتح تطبيق الرسائل.",
+                        body
+                    )
+                }
             }
             return
         }
@@ -1650,6 +1769,34 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun openCardPurchase() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && ::cardPurchaseOverlay.isInitialized) {
+                    cardPurchaseOverlay.open(CardPurchaseOverlay.CARD_PURCHASE_URL)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun sendContestSms(answer: String) {
+            runOnUiThread {
+                val digits = ContestSmsHelper.normalizeDigits(answer)
+                if (digits.isEmpty()) {
+                    notifyContestSmsResult("error", "يرجى إدخال الإجابة بالأرقام فقط بدون أحرف أو رموز.", "")
+                    return@runOnUiThread
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                    checkSelfPermission(android.Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    pendingContestSmsDigits = digits
+                    requestPermissions(arrayOf(android.Manifest.permission.SEND_SMS), smsPermissionRequest)
+                } else {
+                    dispatchContestSms(digits)
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun externalPlayer(url: String, packageName: String) {
             runOnUiThread {
                 // Only allow the bundled HD stream and the two player packages
@@ -1675,8 +1822,249 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun registerSmsSentReceiver() {
+        if (smsSentReceiverRegistered) return
+        val filter = IntentFilter(ContestSmsHelper.ACTION_CONTEST_SMS_SENT)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(smsSentReceiver, filter, RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(smsSentReceiver, filter)
+            }
+            smsSentReceiverRegistered = true
+        } catch (e: Exception) {
+            Log.w("AlkamelNet", "Unable to register SMS sent receiver", e)
+        }
+    }
+
+    private fun dispatchContestSms(digits: String) {
+        val body = ContestSmsHelper.buildSmsBody(digits)
+        notifyContestSmsResult("sending", "جارٍ إرسال الإجابة ($body) إلى الرقم ${ContestSmsHelper.CONTEST_PHONE}…", body)
+        val result = ContestSmsHelper.sendDirectSms(this, digits)
+        if (result.isFailure) {
+            Log.w("AlkamelNet", "Direct SMS failed, opening fallback SMS app", result.exceptionOrNull())
+            val opened = ContestSmsHelper.openSmsAppFallback(this, digits)
+            if (opened) {
+                notifyContestSmsResult(
+                    "fallback",
+                    "تعذر الإرسال المباشر؛ تم فتح تطبيق الرسائل بالرسالة ($body) لإرسالها إلى ${ContestSmsHelper.CONTEST_PHONE}.",
+                    body
+                )
+            } else {
+                notifyContestSmsResult(
+                    "error",
+                    "تعذر إرسال الرسالة النصية أو فتح تطبيق الرسائل على هذا الجهاز.",
+                    body
+                )
+            }
+        }
+    }
+
+    private fun notifyContestSmsResult(status: String, message: String, smsBody: String) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed && ::web.isInitialized) {
+                web.evaluateJavascript(
+                    "window.onContestSmsResult&&window.onContestSmsResult(${JSONObject.quote(status)},${JSONObject.quote(message)},${JSONObject.quote(smsBody)});",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun handleWebDownload(
+        url: String?,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimeType: String?,
+        referer: String?
+    ) {
+        val cleanUrl = url?.trim().orEmpty()
+        if (cleanUrl.isEmpty()) return
+        if (cleanUrl.startsWith("data:", ignoreCase = true)) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+            ) {
+                Toast.makeText(this, "يلزم منح إذن التخزين أولاً لحفظ الملفات", Toast.LENGTH_LONG).show()
+                requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), storagePermissionRequest)
+                return
+            }
+            requestDownloadNotificationsIfNeeded()
+            val headerMime = cleanUrl.substringAfter("data:").substringBefore(';').substringBefore(',')
+            downloadHelper.startBase64Download(cleanUrl, null, headerMime.ifBlank { mimeType })
+            return
+        }
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+            !cleanUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            Toast.makeText(this, "رابط التنزيل غير مدعوم مباشرة", Toast.LENGTH_SHORT).show()
+            return
+        }
+        handleDirectDownloadRequest(
+            DirectDownloadHelper.Request(
+                url = cleanUrl,
+                userAgent = userAgent,
+                contentDisposition = contentDisposition,
+                mimeType = mimeType,
+                referer = referer
+            )
+        )
+    }
+
+    private fun handleDirectDownloadRequest(request: DirectDownloadHelper.Request) {
+        runOnUiThread {
+            requestDownloadNotificationsIfNeeded()
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+            ) {
+                pendingDownloadRequest = request
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                    storagePermissionRequest
+                )
+                return@runOnUiThread
+            }
+            downloadHelper.startHttpDownload(request)
+        }
+    }
+
+    private fun requestDownloadNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !askedDownloadNotificationPermission &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedDownloadNotificationPermission = true
+            requestPermissions(
+                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                downloadNotificationPermissionRequest
+            )
+        }
+    }
+
+    private fun handleDownloadEvent(event: DirectDownloadHelper.DownloadEvent) {
+        if (isFinishing || isDestroyed) return
+        when (event) {
+            is DirectDownloadHelper.DownloadEvent.Started -> {
+                Toast.makeText(this, "بدء التنزيل: ${event.fileName}", Toast.LENGTH_SHORT).show()
+            }
+            is DirectDownloadHelper.DownloadEvent.Completed -> {
+                Toast.makeText(this, "اكتمل التنزيل في مجلد Downloads: ${event.fileName}", Toast.LENGTH_LONG).show()
+                showDownloadCompletedBanner(event.fileName, event.uri, event.mimeType)
+            }
+            is DirectDownloadHelper.DownloadEvent.Failed -> {
+                Toast.makeText(this, "فشل التنزيل (${event.fileName}): ${event.reason}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun buildDownloadBanner(): LinearLayout {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(16).toFloat()
+            setColor(Color.rgb(11, 45, 74))
+            setStroke(dp(1), Color.rgb(32, 214, 156))
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            background = bg
+            elevation = dp(8).toFloat()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+
+            val title = TextView(this@MainActivity).apply {
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 2
+            }
+            downloadBannerTitle = title
+
+            val openBtn = Button(this@MainActivity).apply {
+                text = "فتح الملف"
+                setTextColor(Color.rgb(4, 25, 42))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                isAllCaps = false
+                minHeight = dp(48)
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.rgb(36, 210, 160))
+                }
+            }
+            downloadBannerOpenBtn = openBtn
+
+            val dismissBtn = Button(this@MainActivity).apply {
+                text = "✕"
+                contentDescription = "إغلاق إشعار التنزيل"
+                setTextColor(Color.rgb(200, 224, 240))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                isAllCaps = false
+                minHeight = dp(48)
+                minWidth = dp(44)
+                setBackgroundColor(Color.TRANSPARENT)
+                setOnClickListener {
+                    mainHandler.removeCallbacks(hideBannerRunnable)
+                    visibility = View.GONE
+                }
+            }
+
+            addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            })
+            addView(openBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+            addView(dismissBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
+    }
+
+    private fun showDownloadCompletedBanner(fileName: String, uri: Uri, mimeType: String) {
+        if (!::downloadBanner.isInitialized) return
+        downloadBannerTitle?.text = "✓ اكتمل التنزيل: $fileName"
+        downloadBannerOpenBtn?.setOnClickListener {
+            mainHandler.removeCallbacks(hideBannerRunnable)
+            downloadBanner.visibility = View.GONE
+            openDownloadedFile(uri, mimeType)
+        }
+        downloadBanner.visibility = View.VISIBLE
+        downloadBanner.bringToFront()
+        mainHandler.removeCallbacks(hideBannerRunnable)
+        mainHandler.postDelayed(hideBannerRunnable, 9000L)
+    }
+
+    private fun openDownloadedFile(uri: Uri, mimeType: String) {
+        try {
+            startActivity(downloadHelper.createOpenFileIntent(uri, mimeType))
+        } catch (_: ActivityNotFoundException) {
+            try {
+                val fallback = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "*/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(Intent.createChooser(fallback, "فتح الملف باستخدام"))
+            } catch (_: Exception) {
+                Toast.makeText(this, "تم حفظ الملف في مجلد Downloads، لا يوجد تطبيق مناسب لفتحه تلقائياً", Toast.LENGTH_LONG).show()
+            }
+        } catch (e: Exception) {
+            Log.e("AlkamelNet", "Failed opening downloaded file", e)
+            Toast.makeText(this, "تم حفظ الملف في مجلد Downloads", Toast.LENGTH_LONG).show()
+        }
+    }
+
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (::cardPurchaseOverlay.isInitialized && cardPurchaseOverlay.handleBack()) {
+            return
+        }
         if (!::web.isInitialized) {
             super.onBackPressed()
             return
@@ -1755,6 +2143,7 @@ class MainActivity : Activity() {
             backgroundedAtMs = 0L
         }
         commandWeb?.onResume()
+        if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.onResume()
         if (requestNotificationsOnResume) {
             requestNotificationsOnResume = false
             requestNotificationPermission()
@@ -1809,6 +2198,7 @@ class MainActivity : Activity() {
         backgroundedAtMs = System.currentTimeMillis()
         if (::web.isInitialized) web.onPause()
         commandWeb?.onPause()
+        if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.onPause()
         super.onPause()
     }
 
@@ -1818,10 +2208,16 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(hideBannerRunnable)
+        if (smsSentReceiverRegistered) {
+            runCatching { unregisterReceiver(smsSentReceiver) }
+            smsSentReceiverRegistered = false
+        }
         // Keep LAN workers alive when Android backgrounds/recreates the Activity.
         if (isFinishing) {
             stopVoiceRoom()
             stopLanChat()
+            if (::downloadHelper.isInitialized) downloadHelper.shutdown()
             io.shutdownNow()
             voiceExecutor.shutdownNow()
             voiceReceiveExecutor.shutdownNow()
@@ -1829,6 +2225,7 @@ class MainActivity : Activity() {
             chatSendExecutor.shutdownNow()
         }
         networkGuard.shutdownNow()
+        if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.destroy()
         if (::web.isInitialized) {
             web.removeJavascriptInterface("AndroidBridge")
             web.stopLoading()
