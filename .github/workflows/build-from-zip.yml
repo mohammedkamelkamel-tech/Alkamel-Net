@@ -113,7 +113,10 @@ jobs:
               raise SystemExit("Native allowedHosts declaration missing")
           hosts=match.group(2)
           if '"k.net"' not in hosts and '"www.k.net"' not in hosts:
-              patched=main[:match.start(2)]+hosts+' "k.net", '+main[match.end(2):]
+                            # Preserve valid Kotlin argument separation whether the existing setOf
+              # ends with a comma or not.
+              separator = "" if not hosts.strip() or hosts.rstrip().endswith(",") else ","
+              patched=main[:match.start(2)]+hosts+separator+' "k.net", '+main[match.end(2):]
               main_path.write_text(patched,encoding="utf-8")
           check=re.search(r'private\s+val\s+allowedHosts\s*=\s*setOf\(([^)]*)\)',main_path.read_text(encoding="utf-8"),re.S)
           if not check or ('"k.net"' not in check.group(1) and '"www.k.net"' not in check.group(1)):
