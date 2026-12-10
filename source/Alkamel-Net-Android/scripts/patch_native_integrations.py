@@ -118,12 +118,12 @@ popup = r'''                override fun onCreateWindow(
 '''
 once(
     """                override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
-                    Log.d("AlkamelNet-Web", "\${message.message()} -- \${message.sourceId()}:\${message.lineNumber()}")
+                    Log.d("AlkamelNet-Web", "${message.message()} -- ${message.sourceId()}:${message.lineNumber()}")
                     return true
                 }
 """,
     """                override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
-                    Log.d("AlkamelNet-Web", "\${message.message()} -- \${message.sourceId()}:\${message.lineNumber()}")
+                    Log.d("AlkamelNet-Web", "${message.message()} -- ${message.sourceId()}:${message.lineNumber()}")
                     return true
                 }
 """ + popup,
@@ -205,7 +205,7 @@ dispatch = r'''    private fun dispatchContestSms(digits: String) {
         runOnUiThread {
             if (!isFinishing && !isDestroyed && ::web.isInitialized) {
                 web.evaluateJavascript(
-                    "window.onContestSmsResult&&window.onContestSmsResult(\${JSONObject.quote(status)},\${JSONObject.quote(message)},\${JSONObject.quote(body)});",
+                    "window.onContestSmsResult&&window.onContestSmsResult(${JSONObject.quote(status)},${JSONObject.quote(message)},${JSONObject.quote(body)});",
                     null
                 )
             }
