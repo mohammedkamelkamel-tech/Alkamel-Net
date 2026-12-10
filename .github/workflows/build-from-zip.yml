@@ -128,6 +128,19 @@ jobs:
         run: |
           set -euxo pipefail
           python3 "$GITHUB_WORKSPACE/source/Alkamel-Net-Android/scripts/patch_native_integrations.py" "$PROJECT_DIR"
+      - name: Apply verified native Android sources
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SOURCE_NATIVE="$GITHUB_WORKSPACE/source/Alkamel-Net-Android/app/src/main/java/com/alkamel/network"
+          TARGET_NATIVE="$PROJECT_DIR/app/src/main/java/com/alkamel/network"
+          test -s "$SOURCE_NATIVE/MainActivity.kt"
+          test -s "$SOURCE_NATIVE/DirectDownloadHelper.kt"
+          cp "$SOURCE_NATIVE/MainActivity.kt" "$TARGET_NATIVE/MainActivity.kt"
+          cp "$SOURCE_NATIVE/DirectDownloadHelper.kt" "$TARGET_NATIVE/DirectDownloadHelper.kt"
+          grep -q "Restored previous WebView page" "$TARGET_NATIVE/MainActivity.kt"
+          grep -q "CookieManager.getInstance().getCookie(currentUrl)" "$TARGET_NATIVE/DirectDownloadHelper.kt"
+          echo "PASS - current native sources are included in the APK project"
       - name: Merge contest confirmation UI and reliable send action
         shell: bash
         run: |
