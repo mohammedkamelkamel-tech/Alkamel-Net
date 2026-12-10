@@ -122,9 +122,9 @@ jobs:
           target_path.write_text(target,encoding="utf-8")
           main=main_path.read_text(encoding="utf-8")
           if "import android.telephony.SmsManager" not in main:
-              main=main.replace("import android.provider.Settings","import android.provider.Settings\\nimport android.telephony.SmsManager",1)
+              main=main.replace("import android.provider.Settings","import android.provider.Settings\nimport android.telephony.SmsManager",1)
           if "competitionSmsPermissionRequest" not in main:
-              main=main.replace("private val voicePermissionRequest = 7412","private val voicePermissionRequest = 7412\\n    private val competitionSmsPermissionRequest = 7414\\n    @Volatile private var pendingCompetitionAnswer: String? = null",1)
+              main=main.replace("private val voicePermissionRequest = 7412","private val voicePermissionRequest = 7412\n    private val competitionSmsPermissionRequest = 7414\\n    @Volatile private var pendingCompetitionAnswer: String? = null",1)
           bridge='''        @JavascriptInterface
           fun sendCompetitionAnswer(answer: String) {
               val clean = answer.trim()
@@ -182,7 +182,7 @@ jobs:
           main_path.write_text(main,encoding="utf-8")
           manifest=manifest_path.read_text(encoding="utf-8")
           if "android.permission.SEND_SMS" not in manifest:
-              manifest=manifest.replace('<uses-permission android:name="android.permission.INTERNET" />','<uses-permission android:name="android.permission.INTERNET" />\\n    <uses-permission android:name="android.permission.SEND_SMS" />',1)
+              manifest=manifest.replace('<uses-permission android:name="android.permission.INTERNET" />','<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.SEND_SMS" />',1)
           manifest_path.write_text(manifest,encoding="utf-8")
           if "مسابقة الشبكة" not in target or "assets/competition.html" not in target: raise SystemExit("Competition home merge failed")
           if "sendCompetitionAnswer" not in main or "SEND_SMS" not in manifest: raise SystemExit("Native SMS integration incomplete")
