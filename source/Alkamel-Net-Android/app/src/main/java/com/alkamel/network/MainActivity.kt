@@ -158,7 +158,7 @@ class MainActivity : Activity() {
                     }
                     try {
                         val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                            .replace(Regex("[\\\\/:*?\\"<>|]"), "_")
+                            .filter { it.isLetterOrDigit() || it in "._()- " }
                             .take(120)
                             .ifBlank { "download" }
                         val request = DownloadManager.Request(uri).apply {
