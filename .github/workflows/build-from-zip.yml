@@ -98,22 +98,30 @@ jobs:
           cp "$SRC/app/src/main/AndroidManifest.xml" "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
           cp "$SRC/app/src/main/assets/competition.html" "$PROJECT_DIR/app/src/main/assets/competition.html"
           python3 - "$SRC/app/src/main/assets/home.html" "$PROJECT_DIR/app/src/main/assets/home.html" <<'PY'
-          import pathlib,re,sys
+          import pathlib,sys
           source_path,target_path=map(pathlib.Path,sys.argv[1:])
           source=source_path.read_text(encoding="utf-8")
           target=target_path.read_text(encoding="utf-8")
-          def section(text,ident):
-              m=re.search(r'<section\\b[^>]*\\bid=["\\']'+re.escape(ident)+r'["\\'][^>]*>.*?</section>',text,re.S)
-              if not m: raise SystemExit("Missing section "+ident)
-              return m.group(0)
-          target=re.sub(r'<section\\b[^>]*\\bid=["\\']support4["\\'][^>]*>.*?</section>',section(source,"support4"),target,count=1,flags=re.S)
-          def support_card(text):
-              m=re.search(r'<button\\b(?=[^>]*onclick=["\\']showPage\\(\\'support4\\'\\)["\\'])[^>]*>.*?</button>',text,re.S)
-              if not m: raise SystemExit("Missing support4 navigation card")
-              return m.group(0)
-          source_card=support_card(source)
-          target_card=support_card(target)
-          target=target.replace(target_card,source_card,1)
+          def get_section(text):
+              a=text.find('<section id="support4"')
+              if a<0: raise SystemExit("Missing support4 section")
+              b=text.find('</section>',a)
+              if b<0: raise SystemExit("Unclosed support4 section")
+              return a,b+10,text[a:b+10]
+          sa,sb,src_section=get_section(source)
+          ta,tb,_=get_section(target)
+          target=target[:ta]+src_section+target[tb:]
+          marker='onclick="showPage(\\'support4\\')"'
+          def get_card(text):
+              i=text.find(marker)
+              if i<0: raise SystemExit("Missing support4 navigation card")
+              a=text.rfind('<button',0,i)
+              b=text.find('</button>',i)
+              if a<0 or b<0: raise SystemExit("Invalid support4 navigation card")
+              return a,b+9,text[a:b+9]
+          _,_,src_card=get_card(source)
+          ta,tb,_=get_card(target)
+          target=target[:ta]+src_card+target[tb:]
           target_path.write_text(target,encoding="utf-8")
           for marker in ('مسابقة الشبكة','assets/competition.html'):
               if marker not in target: raise SystemExit("Competition home merge failed: "+marker)
