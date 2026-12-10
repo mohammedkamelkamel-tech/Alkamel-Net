@@ -278,7 +278,7 @@ class MainActivity : Activity() {
                     // WebView versions report its document URL as data:. Keep the native
                     // bridge attached for that embedded home document; remote service pages
                     // still have the bridge removed.
-                    if (urlIsLocal(url) || url?.startsWith("data:") == true) {
+                    if (urlIsLocal(url) || isLiveCompetitionPage(url) || url?.startsWith("data:") == true) {
                         view?.addJavascriptInterface(Bridge(), "AndroidBridge")
                     } else {
                         view?.removeJavascriptInterface("AndroidBridge")
@@ -1156,6 +1156,15 @@ class MainActivity : Activity() {
     }
 
     private fun urlIsLocal(url: String?): Boolean = url?.startsWith("https://appassets.androidplatform.net/assets/") == true
+
+    // Permit the native contest SMS bridge only on the designated competition page.
+    private fun isLiveCompetitionPage(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return false
+        return (uri.scheme == "http" || uri.scheme == "https") &&
+            uri.host.equals("k.net", ignoreCase = true) &&
+            uri.path.equals("/competition.html", ignoreCase = true)
+    }
 
     private fun loadHomeFallback(reason: String) {
         if (localFallbackAttempted || isFinishing) {
