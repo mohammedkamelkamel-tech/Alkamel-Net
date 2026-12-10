@@ -184,7 +184,7 @@ jobs:
           if "android.permission.SEND_SMS" not in manifest:
               manifest=manifest.replace('<uses-permission android:name="android.permission.INTERNET" />','<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.SEND_SMS" />',1)
           manifest_path.write_text(manifest,encoding="utf-8")
-          if "مسابقة الشبكة" not in target or "assets/competition.html" not in target: raise SystemExit("Competition home merge failed")
+          if "مسابقة الشبكة" not in target or "http://k.net/competition.html" not in target: raise SystemExit("Competition home merge failed")
           if "sendCompetitionAnswer" not in main or "SEND_SMS" not in manifest: raise SystemExit("Native SMS integration incomplete")
           print("PASS - competition UI and SMS bridge merged without replacing existing native features")
           PY
