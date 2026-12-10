@@ -199,14 +199,25 @@ class DirectDownloadHelper(
                 val ua = request.userAgent?.takeIf { it.isNotBlank() }
                     ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36"
                 setRequestProperty("User-Agent", ua)
+                setRequestProperty("Accept", "video/*,audio/*,application/octet-stream,*/*;q=0.8")
+                setRequestProperty("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+                setRequestProperty("Accept-Encoding", "identity")
+                setRequestProperty("Connection", "keep-alive")
                 if (!request.referer.isNullOrBlank()) {
                     setRequestProperty("Referer", request.referer)
+                    runCatching {
+                        val origin = URL(request.referer)
+                        setRequestProperty("Origin", "${origin.protocol}://${origin.authority}")
+                    }
                 }
+                // WebView and HttpURLConnection do not share a cookie jar automatically.
+                // Flush WebView cookies first, then attach the session cookie to each
+                // redirect target so authenticated lounge downloads retain the session.
+                runCatching { CookieManager.getInstance().flush() }
                 val cookies = runCatching { CookieManager.getInstance().getCookie(currentUrl) }.getOrNull()
                 if (!cookies.isNullOrBlank()) {
                     setRequestProperty("Cookie", cookies)
                 }
-                setRequestProperty("Accept", "*/*")
             }
             conn.connect()
             val code = conn.responseCode
