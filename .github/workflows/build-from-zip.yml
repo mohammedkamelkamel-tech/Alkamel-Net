@@ -124,7 +124,7 @@ jobs:
           if "import android.telephony.SmsManager" not in main:
               main=main.replace("import android.provider.Settings","import android.provider.Settings\nimport android.telephony.SmsManager",1)
           if "competitionSmsPermissionRequest" not in main:
-              main=main.replace("private val voicePermissionRequest = 7412","private val voicePermissionRequest = 7412\n    private val competitionSmsPermissionRequest = 7414\\n    @Volatile private var pendingCompetitionAnswer: String? = null",1)
+              main=main.replace("private val voicePermissionRequest = 7412","private val voicePermissionRequest = 7412\n    private val competitionSmsPermissionRequest = 7414\n    @Volatile private var pendingCompetitionAnswer: String? = null",1)
           bridge='''        @JavascriptInterface
           fun sendCompetitionAnswer(answer: String) {
               val clean = answer.trim()
