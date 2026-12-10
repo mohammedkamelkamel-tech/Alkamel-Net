@@ -184,7 +184,7 @@ class MainActivity : Activity() {
             settings.allowContentAccess = true
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             settings.javaScriptCanOpenWindowsAutomatically = false
-            settings.setSupportMultipleWindows(false)
+            settings.setSupportMultipleWindows(true)
             settings.loadsImagesAutomatically = true
             settings.blockNetworkImage = false
             settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
@@ -195,6 +195,58 @@ class MainActivity : Activity() {
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
                     Log.d("AlkamelNet-Web", "${message.message()} -- ${message.sourceId()}:${message.lineNumber()}")
+                    return true
+                }
+
+                // Wallet pages commonly use target="_blank" or window.open() to launch
+                // their installed Android app. Capture that user-initiated popup and
+                // route its deep link through Android instead of silently dropping it.
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: android.os.Message?
+                ): Boolean {
+                    if (!isUserGesture || resultMsg == null) return false
+                    val popup = WebView(this@MainActivity)
+                    popup.settings.javaScriptEnabled = false
+                    popup.settings.javaScriptCanOpenWindowsAutomatically = false
+                    popup.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            popupView: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val target = request?.url ?: return true
+                            when {
+                                target.scheme == "http" && target.host in allowedHosts ->
+                                    web.post { if (!isFinishing && !isDestroyed) web.loadUrl(target.toString()) }
+                                target.scheme == "https" && target.host == "appassets.androidplatform.net" ->
+                                    web.post { if (!isFinishing && !isDestroyed) web.loadUrl(target.toString()) }
+                                else -> openExternalAppLink(target)
+                            }
+                            popupView?.post { popupView.stopLoading(); popupView.destroy() }
+                            return true
+                        }
+
+                        override fun onPageStarted(popupView: WebView?, url: String?, favicon: Bitmap?) {
+                            super.onPageStarted(popupView, url, favicon)
+                            val target = runCatching { Uri.parse(url ?: return) }.getOrNull() ?: return
+                            if (target.scheme != "about") {
+                                if (target.scheme == "http" && target.host in allowedHosts) {
+                                    web.post { if (!isFinishing && !isDestroyed) web.loadUrl(target.toString()) }
+                                } else {
+                                    openExternalAppLink(target)
+                                }
+                                popupView?.post { popupView.stopLoading(); popupView.destroy() }
+                            }
+                        }
+                    }
+                    val transport = resultMsg.obj as? WebView.WebViewTransport ?: run {
+                        popup.destroy()
+                        return false
+                    }
+                    transport.webView = popup
+                    resultMsg.sendToTarget()
                     return true
                 }
             }
