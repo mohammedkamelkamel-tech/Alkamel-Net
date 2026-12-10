@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#07182d"><title>مسابقة الشبكة | شبكة الكامل</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#164d78,#07182d 70%);color:#f4f8ff;font-family:Tahoma,Arial,sans-serif}
+.wrap{max-width:540px;margin:auto;padding:18px 16px 32px}.top{display:flex;justify-content:space-between;align-items:center;padding:8px 2px 22px}
+.brand{display:flex;align-items:center;gap:10px}.logo{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(145deg,#0879bd,#031b3b);border:1px solid #56d8ff;font-size:25px}.brand b{font-size:19px}.brand small{display:block;color:#9cc9e5;font-size:10px;letter-spacing:3px;margin-top:4px}
+.status{border:1px solid #1f806f;background:#0b3c3b;color:#76efd6;border-radius:25px;padding:8px 12px;font-size:12px}
+.hero,.card{border:1px solid rgba(72,190,255,.32);border-radius:24px;background:linear-gradient(150deg,#11507c,#071e37);box-shadow:0 16px 40px #0005}
+.hero{text-align:center;padding:24px 18px}.trophy{font-size:46px}.eyebrow{color:#9eeaff;font-size:13px;margin:8px}h1{font-size:29px;margin:8px 0}.hero p{color:#c3d9e9;line-height:1.8;font-size:14px;margin:0}
+.card{margin-top:18px;padding:20px;background:linear-gradient(160deg,#0f2e4b,#07192d)}.head{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}.head strong{font-size:18px}.tag{background:#163f5d;color:#9deaff;border:1px solid #2a789c;border-radius:20px;padding:6px 10px;font-size:12px}
+.question{min-height:112px;display:grid;place-items:center;text-align:center;padding:18px;border-radius:16px;background:#123b5c;border:1px solid #2c7196}.question p{font-size:18px;line-height:1.9;font-weight:bold;margin:0}
+.hint{font-size:12px;color:#a9bfd2;margin:16px 2px 9px}input{width:100%;height:60px;border:1px solid #3989ad;border-radius:15px;background:#061b30;color:white;font-size:25px;font-weight:bold;text-align:center;letter-spacing:4px;outline:none;padding:8px}
+input:focus{border-color:#58dcff;box-shadow:0 0 0 3px #35c7e922}input::placeholder{color:#6e8da5;font-size:15px;letter-spacing:0}
+#validation{min-height:22px;color:#ffcf75;font-size:12px;margin:8px 2px 0}
+#confirm{width:100%;height:56px;border:0;border-radius:15px;margin-top:12px;background:linear-gradient(100deg,#0a9dc9,#20c4d6);color:#001b2b;font-size:17px;font-weight:bold}
+#confirm:disabled{opacity:.4}.note{margin-top:15px;padding:13px;border-radius:14px;background:#081f34;border:1px solid #244762;color:#a9c3d7;font-size:12px;line-height:1.8}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:17px}.step{text-align:center;background:#0a2037;border:1px solid #1e4967;border-radius:13px;padding:11px 5px;color:#b6ccdd;font-size:11px}.step b{display:block;color:#57d8ed;font-size:17px;margin-bottom:4px}
+footer{text-align:center;color:#7795ad;font-size:11px;margin:20px 0}
+.modal{position:fixed;inset:0;background:#0009;display:none;align-items:center;justify-content:center;padding:20px}.modal.show{display:flex}.dialog{width:min(100%,390px);background:#0d2945;border:1px solid #3d91b7;border-radius:20px;padding:22px;text-align:center}.dialog h2{font-size:20px;margin:0 0 10px}.dialog p{color:#c0d4e4;line-height:1.8;font-size:14px}.sms{direction:ltr;display:inline-block;padding:12px 25px;border-radius:12px;background:#061b30;color:#70e8db;font-size:25px;font-weight:bold;letter-spacing:2px;border:1px solid #2b7894}.actions{display:flex;gap:10px;margin-top:18px}.actions button{flex:1;height:46px;border-radius:12px;border:1px solid #39728f;background:#123b5a;color:white;font-weight:bold}.actions .ok{background:#17a994;color:#032b2a}
+</style></head>
+<body><main class="wrap">
+<header class="top"><div class="brand"><div class="logo">⚡</div><div><b>شبكة الكامل</b><small>ALKAMEL NETWORK</small></div></div><div class="status">● مسابقة الشبكة</div></header>
+<section class="hero"><div class="trophy">🏆</div><div class="eyebrow">تحدَّ معلوماتك واربح معنا</div><h1>مسابقة الشبكة</h1><p>اقرأ السؤال جيداً، واكتب إجابتك بالأرقام، ثم أكد مشاركتك.</p></section>
+<section class="card"><div class="head"><strong>سؤال المسابقة</strong><span class="tag">السؤال 1</span></div>
+<div class="question"><p id="questionText">يظهر هنا نص سؤال المسابقة الذي يحدده المشرف.</p></div>
+<div class="hint">اكتب الإجابة بالأرقام فقط</div><input id="answer" type="text" inputmode="numeric" maxlength="12" placeholder="اكتب إجابتك هنا" autocomplete="off">
+<div id="validation">مثال: 1996</div><button id="confirm" disabled>تأكيد الإجابة</button>
+<div class="note">ⓘ عند التأكيد ستظهر مراجعة أخيرة قبل إرسال الإجابة برسالة نصية إلى رقم المسابقة. لن تُرسل أي رسالة دون موافقتك.</div>
+<div class="steps"><div class="step"><b>١</b>اقرأ السؤال</div><div class="step"><b>٢</b>اكتب الإجابة</div><div class="step"><b>٣</b>أكد المشاركة</div></div></section>
+<footer>شبكة الكامل أونلاين • نتمنى لك التوفيق</footer></main>
+<div class="modal" id="modal"><div class="dialog"><h2>تأكيد إرسال الإجابة</h2><p>سيتم إرسال رسالة إلى الرقم <b>772072056</b>، مع إضافة حرف «ج» قبل إجابتك.</p><div class="sms" id="preview">ج1996</div><p>هل تريد إرسال هذه الإجابة؟</p><div class="actions"><button id="cancel">مراجعة الإجابة</button><button class="ok" id="approve">تأكيد الإرسال</button></div></div></div>
+<script>
+const input=document.getElementById('answer'),btn=document.getElementById('confirm'),hint=document.getElementById('validation'),modal=document.getElementById('modal'),preview=document.getElementById('preview');
+const western=s=>s.replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+function check(){let v=western(input.value.trim()),ok=/^[0-9]{1,12}$/.test(v);btn.disabled=!ok;hint.textContent=input.value.trim()?(ok?'الإجابة جاهزة للمراجعة':'استخدم الأرقام فقط، بحد أقصى 12 رقماً'):'مثال: 1996';return ok?v:''}
+input.addEventListener('input',check);btn.addEventListener('click',()=>{let v=check();if(v){preview.textContent='ج'+v;modal.classList.add('show')}});
+document.getElementById('cancel').onclick=()=>modal.classList.remove('show');
+document.getElementById('approve').onclick=()=>{const v=check();if(!v)return;modal.classList.remove('show');if(window.AndroidBridge&&typeof window.AndroidBridge.sendCompetitionAnswer==='function'){window.AndroidBridge.sendCompetitionAnswer(v);hint.textContent='جارٍ إرسال الإجابة...';btn.disabled=true;}else{hint.textContent='الإرسال المباشر متاح من داخل تطبيق شبكة الكامل فقط.';}};
+window.addEventListener('message',e=>{if(e.data&&e.data.type==='ALKAMEL_COMPETITION_SMS_RESULT'){hint.textContent=e.data.message;hint.style.color=e.data.success?'#76efd6':'#ffcf75';}});
+modal.addEventListener('click',e=>{if(e.target===modal)modal.classList.remove('show')});
+</script></body></html>
