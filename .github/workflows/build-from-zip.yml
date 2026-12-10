@@ -111,7 +111,7 @@ jobs:
           sa,sb,src_section=get_section(source)
           ta,tb,_=get_section(target)
           target=target[:ta]+src_section+target[tb:]
-          marker='onclick="showPage(\\'support4\\')"'
+          marker = "onclick=\"showPage('support4')\""
           def get_card(text):
               i=text.find(marker)
               if i<0: raise SystemExit("Missing support4 navigation card")
