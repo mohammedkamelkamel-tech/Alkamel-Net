@@ -153,8 +153,12 @@ class MainActivity : Activity() {
             setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                 runOnUiThread {
                     val uri = runCatching { Uri.parse(url) }.getOrNull()
-                    val host = uri?.host
-                    val serviceHost = host == "30.30.30.30" || host == "30.10.10.10"
+                    val host = uri?.host?.lowercase()
+                    // Downloads may be served by the private media servers or the
+                    // network's own portal domains (k.net / k.com), not only raw IPs.
+                    val serviceHost = host == "30.30.30.30" || host == "30.10.10.10" ||
+                        host == "k.net" || host?.endsWith(".k.net") == true ||
+                        host == "k.com" || host?.endsWith(".k.com") == true
                     if (uri == null || uri.scheme !in setOf("http", "https") || !serviceHost) {
                         Toast.makeText(this@MainActivity, "رابط التنزيل غير مسموح به", Toast.LENGTH_LONG).show()
                         return@runOnUiThread
@@ -1804,28 +1808,19 @@ class MainActivity : Activity() {
             val pausedFor = if (backgroundedAtMs > 0L) System.currentTimeMillis() - backgroundedAtMs else 0L
             val current = web.url.orEmpty()
             if (pausedFor >= 2500L) {
-                // LAN players often retain dead HTTP sockets after Android suspends WebView.
+                // Preserve the exact page the subscriber was viewing. Reconnect
+                // the same URL when a remote player/page needs a fresh HTTP session;
+                // never send an ordinary portal page back to the home screen.
                 if (isExternalServiceUrl(current)) {
-                    Log.i("AlkamelNet", "Reconnecting service after background pause (${pausedFor}ms): $current")
+                    Log.i("AlkamelNet", "Reconnecting media service after background pause (${pausedFor}ms): $current")
+                    web.post { if (!isFinishing && !isDestroyed) web.loadUrl(current) }
+                } else if (current.startsWith(homeUrl) || current.startsWith("data:") || urlIsLocal(current)) {
+                    recoverHomeAfterResume()
+                } else if (current.isNotBlank() && current != "about:blank") {
+                    Log.i("AlkamelNet", "Restoring current portal page after background pause (${pausedFor}ms): $current")
                     web.post { if (!isFinishing && !isDestroyed) web.loadUrl(current) }
                 } else {
-                    // A LAN service page may retain a dead HTTP/WebView session after
-                    // Android backgrounds the app. Return to the bundled home page and
-                    // restore the relevant section, so every service can be opened again.
-                    val returnPage = when {
-                        current.startsWith("http://30.30.30.30:8080/tv/") ||
-                            current.startsWith("http://30.10.10.10:88/") ||
-                            current.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
-                        current.startsWith("http://30.30.30.30:8096/") ||
-                            current.startsWith("http://30.10.10.10/") -> "rest"
-                        else -> null
-                    }
-                    if (returnPage != null) pendingPageAfterHome = returnPage
-                    verifyPrivateNetworkAccess {
-                        if (returnPage != null || (!current.startsWith(homeUrl) && !current.startsWith("data:"))) {
-                            loadHome()
-                        } else recoverHomeAfterResume()
-                    }
+                    recoverHomeAfterResume()
                 }
                 // The hidden portal WebView can also keep stale sockets/cookies after resume.
                 commandWeb?.let { hidden ->
