@@ -83,13 +83,12 @@ popup = r'''                override fun onCreateWindow(
                         val hitUri = runCatching { Uri.parse(hitUrl) }.getOrNull()
                         if (hitUri != null && handleExternalNavigation(hitUri)) return false
                     }
-                    lateinit var popup: WebView
-                    fun disposePopup() {
-                        runCatching { root.removeView(popup) }
-                        runCatching { popup.stopLoading() }
-                        runCatching { popup.destroy() }
+                    fun disposePopup(target: WebView) {
+                        runCatching { root.removeView(target) }
+                        runCatching { target.stopLoading() }
+                        runCatching { target.destroy() }
                     }
-                    popup = WebView(this@MainActivity).apply {
+                    val popup = WebView(this@MainActivity).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.javaScriptCanOpenWindowsAutomatically = true
@@ -105,18 +104,18 @@ popup = r'''                override fun onCreateWindow(
                                 if (isInternalWebUrl(uri)) {
                                     runOnUiThread {
                                         if (!isFinishing && !isDestroyed) web.loadUrl(uri.toString())
-                                        disposePopup()
+                                        popupView?.let { disposePopup(it) }
                                     }
                                     return true
                                 }
                                 val handled = handleExternalNavigation(uri)
-                                if (handled) popup.post { disposePopup() }
+                                if (handled) popupView?.post { popupView?.let { disposePopup(it) } }
                                 return handled
                             }
                         }
                         webChromeClient = object : WebChromeClient() {
                             override fun onCloseWindow(window: WebView?) {
-                                disposePopup()
+                                window?.let { disposePopup(it) }
                             }
                         }
                     }
