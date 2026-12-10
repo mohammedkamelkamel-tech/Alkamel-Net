@@ -32,6 +32,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.telephony.SmsManager
 import android.content.pm.PackageManager
 import android.util.Log
 import android.view.Gravity
@@ -114,6 +115,8 @@ class MainActivity : Activity() {
     private val voiceGroup = InetAddress.getByName("239.10.10.10")
     private val voicePort = 39128
     private val voicePermissionRequest = 7412
+    private val competitionSmsPermissionRequest = 7414
+    @Volatile private var pendingCompetitionAnswer: String? = null
     private var localFallbackAttempted = false
     private var pendingPageAfterHome: String? = null
     @Volatile private var backgroundedAtMs: Long = 0L
@@ -830,12 +833,42 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (requestCode == competitionSmsPermissionRequest) {
+            val answer = pendingCompetitionAnswer
+            pendingCompetitionAnswer = null
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED && answer != null) {
+                sendCompetitionSmsNow(answer)
+            } else {
+                notifyCompetitionSms(false, "لم يتم منح إذن إرسال الرسائل النصية.")
+            }
+            return
+        }
         if (requestCode == voicePermissionRequest) {
             if (grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 startVoiceRoom()
             } else {
                 runOnUiThread { web.evaluateJavascript("window.onVoiceState&&window.onVoiceState('error','لم تسمح باستخدام الميكروفون');", null) }
             }
+        }
+    }
+
+    private fun sendCompetitionSmsNow(answer: String) {
+        val body = "ج$answer"
+        try {
+            SmsManager.getDefault().sendTextMessage("772072056", null, body, null, null)
+            notifyCompetitionSms(true, "تم تسليم الرسالة إلى خدمة الإرسال. قد يتأخر وصولها حسب الشبكة.")
+        } catch (e: Exception) {
+            Log.e("AlkamelNet", "Competition SMS failed", e)
+            notifyCompetitionSms(false, "تعذر إرسال الرسالة. تأكد من الرصيد والشريحة الافتراضية للرسائل.")
+        }
+    }
+
+    private fun notifyCompetitionSms(success: Boolean, message: String) {
+        val safe = JSONObject.quote(message)
+        val script = "window.postMessage({type:'ALKAMEL_COMPETITION_SMS_RESULT',success:$success,message:$safe}, '*');"
+        runOnUiThread {
+            if (::web.isInitialized) web.evaluateJavascript(script, null)
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1501,6 +1534,23 @@ class MainActivity : Activity() {
         }
     }
     inner class Bridge {
+        @JavascriptInterface
+        fun sendCompetitionAnswer(answer: String) {
+            val clean = answer.trim()
+            if (!clean.matches(Regex("[0-9]{1,12}"))) {
+                notifyCompetitionSms(false, "الإجابة غير صحيحة. استخدم الأرقام فقط.")
+                return
+            }
+            runOnUiThread {
+                pendingCompetitionAnswer = clean
+                if (checkSelfPermission(android.Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(android.Manifest.permission.SEND_SMS), competitionSmsPermissionRequest)
+                } else {
+                    sendCompetitionSmsNow(clean)
+                }
+            }
+        }
+
         @JavascriptInterface fun startChat(name: String) { startLanChat(name) }
         @JavascriptInterface fun sendChatMessage(message: String) { if (message.length <= 1000) sendLanPacket("message", message.trim()) }
         @JavascriptInterface
