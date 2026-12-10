@@ -90,7 +90,7 @@ popup = r'''                override fun onCreateWindow(
                                 val uri = request?.url ?: return false
                                 val scheme = uri.scheme?.lowercase().orEmpty()
                                 if (scheme == "about" || scheme == "javascript") return false
-                                if ((scheme == "http" || scheme == "https") && uri.host?.lowercase() in allowedHosts) {
+                                if ((scheme == "http" || scheme == "https") && uri.host?.lowercase()?.let { it in allowedHosts } == true) {
                                     runOnUiThread { if (!isFinishing && !isDestroyed) web.loadUrl(uri.toString()) }
                                     return true
                                 }
@@ -100,12 +100,12 @@ popup = r'''                override fun onCreateWindow(
                                     } else {
                                         Intent(Intent.ACTION_VIEW, uri)
                                     }
-                                    startActivity(intent)
+                                    this@MainActivity.startActivity(intent)
                                 } catch (e: Exception) {
                                     Log.w("AlkamelNet", "Unable to open card purchase external target: $uri", e)
                                     Toast.makeText(this@MainActivity, "تعذر فتح تطبيق المحفظة. تأكد من تثبيته ثم حاول مرة أخرى.", Toast.LENGTH_LONG).show()
                                 } finally {
-                                    popupView?.post { popupView.stopLoading(); popupView.destroy() }
+                                    popupView?.post { popupView?.stopLoading(); popupView?.destroy() }
                                 }
                                 return true
                             }
