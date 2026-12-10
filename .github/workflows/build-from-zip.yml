@@ -89,6 +89,37 @@ jobs:
               if marker not in target: raise SystemExit("Home merge check failed: "+marker)
           print("PASS - reference home layout merged; original application scripts and native integration preserved")
           PY
+      - name: Merge contest confirmation UI and reliable send action
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - "$GITHUB_WORKSPACE/source/Alkamel-Net-Android/app/src/main/assets/home.html" "$PROJECT_DIR/app/src/main/assets/home.html" <<'PY'
+          import pathlib,sys
+          source_path,target_path=map(pathlib.Path,sys.argv[1:])
+          source=source_path.read_text(encoding="utf-8")
+          target=target_path.read_text(encoding="utf-8")
+          def section(text,start_marker,end_marker,label):
+              a=text.find(start_marker)
+              if a<0: raise SystemExit("Missing "+label+" start")
+              b=text.find(end_marker,a)
+              if b<0: raise SystemExit("Missing "+label+" end")
+              return a,b,text[a:b]
+          sa,sb,contest=section(source,'<section id="contest"','<section id="support"',"source contest section")
+          ta,tb,_=section(target,'<section id="contest"','<section id="support"',"target contest section")
+          target=target[:ta]+contest+target[tb:]
+          ss=source.find("window.closeContestConfirm=function(){")
+          se=source.find("window.onContestSmsResult=function(",ss)
+          ts=target.find("window.submitContestAnswer=function(){")
+          te=target.find("window.onContestSmsResult=function(",ts)
+          if min(ss,se,ts,te)<0: raise SystemExit("Contest send script insertion points missing")
+          target=target[:ts]+source[ss:se]+target[te:]
+          target_path.write_text(target,encoding="utf-8")
+          for marker in ('id="contestConfirmBackdrop"','تأكيد إرسال الإجابة','function confirmContestSend','window.AndroidBridge.sendContestSms'):
+              if marker not in target: raise SystemExit("Contest integration check failed: "+marker)
+          if 'إرسال الإجابة عبر SMS</button>' in target:
+              raise SystemExit("Old contest button label remains")
+          print("PASS - contest confirmation dialog and direct SMS action merged")
+          PY
       - name: Restore approved launcher artwork
         shell: bash
         run: |
