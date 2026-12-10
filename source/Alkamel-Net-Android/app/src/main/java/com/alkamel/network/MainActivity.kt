@@ -415,10 +415,19 @@ class MainActivity : Activity() {
         // Initialize the hidden portal WebView only when a subscriber changes a setting.
         // Avoid loading a second k.com page during normal app startup.
 
-        // Never restore a WebView history snapshot after Activity/process recreation.
-        // Such snapshots can point to expired LAN service sessions and leave the UI
-        // visible but unresponsive. Always rebuild the bundled home document instead.
-        verifyPrivateNetworkAccess { loadHome() }
+        // Restore the exact WebView page and navigation state after Android recreates
+        // this Activity (including a short app switch). Fall back to the bundled home
+        // only when Android has no usable WebView snapshot.
+        val restoredState = if (savedInstanceState != null) {
+            runCatching { web.restoreState(savedInstanceState)?.currentItem != null }.getOrDefault(false)
+        } else false
+        if (restoredState) {
+            showLoading(false)
+            hideError()
+            Log.i("AlkamelNet", "Restored previous WebView page after Activity recreation")
+        } else {
+            verifyPrivateNetworkAccess { loadHome() }
+        }
     }
 
 
