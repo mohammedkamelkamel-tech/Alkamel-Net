@@ -265,11 +265,14 @@ jobs:
           if not version or not code: raise SystemExit("Missing versionName/versionCode in Gradle")
           if not re.fullmatch(r"\d+\.\d+\.\d+",version.group(1)): raise SystemExit("Invalid semantic versionName")
           if int(code.group(1))<1: raise SystemExit("Invalid versionCode")
+          next_code=int(code.group(1))+1
+          s,n=re.subn(r'(?m)^(\s*versionCode\s*=\s*)\d+',lambda m:m.group(1)+str(next_code),s,count=1)
+          if n!=1: raise SystemExit("Could not increment Android versionCode")
           p.write_text(s)
           with open(os.environ["GITHUB_ENV"],"a") as env:
               env.write("APP_VERSION="+version.group(1)+"\n")
-              env.write("VERSION_CODE="+code.group(1)+"\n")
-          print(f"Application ID set; preserving source version {version.group(1)} ({code.group(1)})")
+              env.write("VERSION_CODE="+str(next_code)+"\n")
+          print(f"Application ID set; build version {version.group(1)} ({next_code})")
           PY
       - uses: actions/setup-java@v4
         with:
