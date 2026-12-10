@@ -150,38 +150,31 @@ class MainActivity : Activity() {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
                 settings.offscreenPreRaster = true
             }
-            setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            setDownloadListener { url, _, _, _, _ ->
                 runOnUiThread {
                     val uri = runCatching { Uri.parse(url) }.getOrNull()
-                    // Accept download URLs from any website or server. The listener
-                    // is invoked only when WebView reports a downloadable response;
-                    // keep the scheme restriction to avoid unsafe non-web protocols.
                     if (uri == null || uri.scheme !in setOf("http", "https")) {
                         Toast.makeText(this@MainActivity, "رابط التنزيل غير صالح", Toast.LENGTH_LONG).show()
                         return@runOnUiThread
                     }
                     try {
-                        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                            .filter { it.isLetterOrDigit() || it in "._()- " }
-                            .take(120)
-                            .ifBlank { "download" }
-                        val request = DownloadManager.Request(uri).apply {
-                            setTitle(fileName)
-                            setDescription("تنزيل من شبكة الكامل")
-                            setMimeType(mimeType)
-                            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                            setAllowedOverMetered(true)
-                            setAllowedOverRoaming(true)
-                            addRequestHeader("User-Agent", userAgent ?: settings.userAgentString)
-                            CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
+                        // Open the original download URL in Chrome so the browser
+                        // handles the response exactly as it does outside the app.
+                        val chromeIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                            addCategory(Intent.CATEGORY_BROWSABLE)
+                            setPackage("com.android.chrome")
                         }
-                        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-                        manager.enqueue(request)
-                        Toast.makeText(this@MainActivity, "بدأ التنزيل. ستجده في مجلد التنزيلات", Toast.LENGTH_LONG).show()
+                        try {
+                            startActivity(chromeIntent)
+                        } catch (_: ActivityNotFoundException) {
+                            val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                                addCategory(Intent.CATEGORY_BROWSABLE)
+                            }
+                            startActivity(browserIntent)
+                        }
                     } catch (e: Exception) {
-                        Log.e("AlkamelNet", "Download enqueue failed", e)
-                        Toast.makeText(this@MainActivity, "تعذر بدء التنزيل", Toast.LENGTH_LONG).show()
+                        Log.e("AlkamelNet", "Unable to open download in browser: $url", e)
+                        Toast.makeText(this@MainActivity, "تعذر فتح رابط التنزيل في المتصفح", Toast.LENGTH_LONG).show()
                     }
                 }
             }
