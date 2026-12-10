@@ -89,6 +89,39 @@ jobs:
               if marker not in target: raise SystemExit("Home merge check failed: "+marker)
           print("PASS - reference home layout merged; original application scripts and native integration preserved")
           PY
+      - name: Merge competition page and native SMS integration
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SRC="$GITHUB_WORKSPACE/source/Alkamel-Net-Android"
+          cp "$SRC/app/src/main/java/com/alkamel/network/MainActivity.kt" "$PROJECT_DIR/app/src/main/java/com/alkamel/network/MainActivity.kt"
+          cp "$SRC/app/src/main/AndroidManifest.xml" "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+          cp "$SRC/app/src/main/assets/competition.html" "$PROJECT_DIR/app/src/main/assets/competition.html"
+          python3 - "$SRC/app/src/main/assets/home.html" "$PROJECT_DIR/app/src/main/assets/home.html" <<'PY'
+          import pathlib,re,sys
+          source_path,target_path=map(pathlib.Path,sys.argv[1:])
+          source=source_path.read_text(encoding="utf-8")
+          target=target_path.read_text(encoding="utf-8")
+          def section(text,ident):
+              m=re.search(r'<section\\b[^>]*\\bid=["\\']'+re.escape(ident)+r'["\\'][^>]*>.*?</section>',text,re.S)
+              if not m: raise SystemExit("Missing section "+ident)
+              return m.group(0)
+          target=re.sub(r'<section\\b[^>]*\\bid=["\\']support4["\\'][^>]*>.*?</section>',section(source,"support4"),target,count=1,flags=re.S)
+          def support_card(text):
+              m=re.search(r'<button\\b(?=[^>]*onclick=["\\']showPage\\(\\'support4\\'\\)["\\'])[^>]*>.*?</button>',text,re.S)
+              if not m: raise SystemExit("Missing support4 navigation card")
+              return m.group(0)
+          source_card=support_card(source)
+          target_card=support_card(target)
+          target=target.replace(target_card,source_card,1)
+          target_path.write_text(target,encoding="utf-8")
+          for marker in ('مسابقة الشبكة','assets/competition.html'):
+              if marker not in target: raise SystemExit("Competition home merge failed: "+marker)
+          print("PASS - competition card and embedded page linked")
+          PY
+          grep -q 'SEND_SMS' "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+          grep -q 'sendCompetitionAnswer' "$PROJECT_DIR/app/src/main/java/com/alkamel/network/MainActivity.kt"
+          test -s "$PROJECT_DIR/app/src/main/assets/competition.html"
       - name: Restore approved launcher artwork
         shell: bash
         run: |
