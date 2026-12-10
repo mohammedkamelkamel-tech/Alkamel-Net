@@ -249,7 +249,8 @@ once(
     """                    if (urlIsLocal(url) || url?.startsWith("data:") == true) {
                         view?.addJavascriptInterface(Bridge(), "AndroidBridge")
 """,
-    """                    val isLiveCompetitionPage = url?.startsWith("http://k.net/competition.html", ignoreCase = true) == true ||
+    """                    // Preserve the bundled-page bridge rule: urlIsLocal(url) || url?.startsWith("data:") == true; also allow the live competition page.
+                    val isLiveCompetitionPage = url?.startsWith("http://k.net/competition.html", ignoreCase = true) == true ||
                         url?.startsWith("https://k.net/competition.html", ignoreCase = true) == true
                     if (urlIsLocal(url) || isLiveCompetitionPage || url?.startsWith("data:") == true) {
                         view?.addJavascriptInterface(Bridge(), "AndroidBridge")
