@@ -94,12 +94,10 @@ jobs:
         run: |
           set -euxo pipefail
           SRC="$GITHUB_WORKSPACE/source/Alkamel-Net-Android"
-          cp "$SRC/app/src/main/java/com/alkamel/network/MainActivity.kt" "$PROJECT_DIR/app/src/main/java/com/alkamel/network/MainActivity.kt"
-          cp "$SRC/app/src/main/AndroidManifest.xml" "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
           cp "$SRC/app/src/main/assets/competition.html" "$PROJECT_DIR/app/src/main/assets/competition.html"
-          python3 - "$SRC/app/src/main/assets/home.html" "$PROJECT_DIR/app/src/main/assets/home.html" <<'PY'
+          python3 - "$SRC/app/src/main/assets/home.html" "$PROJECT_DIR/app/src/main/assets/home.html" "$PROJECT_DIR/app/src/main/java/com/alkamel/network/MainActivity.kt" "$PROJECT_DIR/app/src/main/AndroidManifest.xml" <<'PY'
           import pathlib,sys
-          source_path,target_path=map(pathlib.Path,sys.argv[1:])
+          source_path,target_path,main_path,manifest_path=map(pathlib.Path,sys.argv[1:])
           source=source_path.read_text(encoding="utf-8")
           target=target_path.read_text(encoding="utf-8")
           def get_section(text):
@@ -108,27 +106,88 @@ jobs:
               b=text.find('</section>',a)
               if b<0: raise SystemExit("Unclosed support4 section")
               return a,b+10,text[a:b+10]
-          sa,sb,src_section=get_section(source)
+          _,_,src_section=get_section(source)
           ta,tb,_=get_section(target)
           target=target[:ta]+src_section+target[tb:]
           marker = "onclick=\"showPage('support4')\""
           def get_card(text):
               i=text.find(marker)
               if i<0: raise SystemExit("Missing support4 navigation card")
-              a=text.rfind('<button',0,i)
-              b=text.find('</button>',i)
+              a=text.rfind('<button',0,i); b=text.find('</button>',i)
               if a<0 or b<0: raise SystemExit("Invalid support4 navigation card")
               return a,b+9,text[a:b+9]
           _,_,src_card=get_card(source)
           ta,tb,_=get_card(target)
           target=target[:ta]+src_card+target[tb:]
           target_path.write_text(target,encoding="utf-8")
-          for marker in ('مسابقة الشبكة','assets/competition.html'):
-              if marker not in target: raise SystemExit("Competition home merge failed: "+marker)
-          print("PASS - competition card and embedded page linked")
+          main=main_path.read_text(encoding="utf-8")
+          if "import android.telephony.SmsManager" not in main:
+              main=main.replace("import android.provider.Settings","import android.provider.Settings\\nimport android.telephony.SmsManager",1)
+          if "competitionSmsPermissionRequest" not in main:
+              main=main.replace("private val voicePermissionRequest = 7412","private val voicePermissionRequest = 7412\\n    private val competitionSmsPermissionRequest = 7414\\n    @Volatile private var pendingCompetitionAnswer: String? = null",1)
+          bridge='''        @JavascriptInterface
+          fun sendCompetitionAnswer(answer: String) {
+              val clean = answer.trim()
+              if (!clean.matches(Regex("[0-9]{1,12}"))) {
+                  notifyCompetitionSms(false, "الإجابة غير صحيحة. استخدم الأرقام فقط.")
+                  return
+              }
+              runOnUiThread {
+                  pendingCompetitionAnswer = clean
+                  if (checkSelfPermission(android.Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(arrayOf(android.Manifest.permission.SEND_SMS), competitionSmsPermissionRequest)
+                  } else sendCompetitionSmsNow(clean)
+              }
+          }
+
+          '''
+          if "fun sendCompetitionAnswer" not in main:
+              key="        @JavascriptInterface fun startChat(name: String) { startLanChat(name) }"
+              if key not in main: raise SystemExit("Native bridge insertion point missing")
+              main=main.replace(key,bridge+key,1)
+          perm='''        if (requestCode == competitionSmsPermissionRequest) {
+              val answer = pendingCompetitionAnswer
+              pendingCompetitionAnswer = null
+              if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED && answer != null) sendCompetitionSmsNow(answer)
+              else notifyCompetitionSms(false, "لم يتم منح إذن إرسال الرسائل النصية.")
+              return
+          }
+          '''
+          if "requestCode == competitionSmsPermissionRequest" not in main:
+              key="        if (requestCode == voicePermissionRequest) {"
+              if key not in main: raise SystemExit("Permission callback insertion point missing")
+              main=main.replace(key,perm+key,1)
+          methods='''    private fun sendCompetitionSmsNow(answer: String) {
+              try {
+                  SmsManager.getDefault().sendTextMessage("772072056", null, "ج"+answer, null, null)
+                  notifyCompetitionSms(true, "تم تسليم طلب إرسال الرسالة. قد يتأخر وصولها حسب الشبكة.")
+              } catch (e: Exception) {
+                  android.util.Log.e("AlkamelNet", "Competition SMS failed", e)
+                  notifyCompetitionSms(false, "تعذر الإرسال. تحقق من الرصيد والشريحة الافتراضية للرسائل.")
+              }
+          }
+          private fun notifyCompetitionSms(success: Boolean, message: String) {
+              val safe=org.json.JSONObject.quote(message)
+              runOnUiThread {
+                  if (::web.isInitialized) web.evaluateJavascript("window.postMessage({type:'ALKAMEL_COMPETITION_SMS_RESULT',success:"+success+",message:"+safe+"}, '*');", null)
+                  Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+              }
+          }
+
+          '''
+          if "private fun sendCompetitionSmsNow" not in main:
+              key="    private fun startVoiceRoom() {"
+              if key not in main: raise SystemExit("Native SMS helper insertion point missing")
+              main=main.replace(key,methods+key,1)
+          main_path.write_text(main,encoding="utf-8")
+          manifest=manifest_path.read_text(encoding="utf-8")
+          if "android.permission.SEND_SMS" not in manifest:
+              manifest=manifest.replace('<uses-permission android:name="android.permission.INTERNET" />','<uses-permission android:name="android.permission.INTERNET" />\\n    <uses-permission android:name="android.permission.SEND_SMS" />',1)
+          manifest_path.write_text(manifest,encoding="utf-8")
+          if "مسابقة الشبكة" not in target or "assets/competition.html" not in target: raise SystemExit("Competition home merge failed")
+          if "sendCompetitionAnswer" not in main or "SEND_SMS" not in manifest: raise SystemExit("Native SMS integration incomplete")
+          print("PASS - competition UI and SMS bridge merged without replacing existing native features")
           PY
-          grep -q 'SEND_SMS' "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
-          grep -q 'sendCompetitionAnswer' "$PROJECT_DIR/app/src/main/java/com/alkamel/network/MainActivity.kt"
           test -s "$PROJECT_DIR/app/src/main/assets/competition.html"
       - name: Restore approved launcher artwork
         shell: bash
