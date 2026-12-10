@@ -3,7 +3,7 @@ name: Alkamel-Net Android Build
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, feature/card-purchase-steps-webview ]
 
 permissions:
   contents: read

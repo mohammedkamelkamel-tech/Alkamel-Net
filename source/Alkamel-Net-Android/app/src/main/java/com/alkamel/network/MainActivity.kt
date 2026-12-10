@@ -2,6 +2,7 @@ package com.alkamel.network
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.DownloadManager
 import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
@@ -27,9 +28,11 @@ import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.telephony.SmsManager
 import android.content.pm.PackageManager
 import android.util.Log
 import android.view.Gravity
@@ -42,6 +45,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.URLUtil
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -111,6 +115,8 @@ class MainActivity : Activity() {
     private val voiceGroup = InetAddress.getByName("239.10.10.10")
     private val voicePort = 39128
     private val voicePermissionRequest = 7412
+    private val competitionSmsPermissionRequest = 7414
+    @Volatile private var pendingCompetitionAnswer: String? = null
     private var localFallbackAttempted = false
     private var pendingPageAfterHome: String? = null
     @Volatile private var backgroundedAtMs: Long = 0L
@@ -143,6 +149,40 @@ class MainActivity : Activity() {
             settings.setRenderPriority(android.webkit.WebSettings.RenderPriority.HIGH)
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
                 settings.offscreenPreRaster = true
+            }
+            setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                runOnUiThread {
+                    val uri = runCatching { Uri.parse(url) }.getOrNull()
+                    val host = uri?.host
+                    val serviceHost = host == "30.30.30.30" || host == "30.10.10.10"
+                    if (uri == null || uri.scheme !in setOf("http", "https") || !serviceHost) {
+                        Toast.makeText(this@MainActivity, "رابط التنزيل غير مسموح به", Toast.LENGTH_LONG).show()
+                        return@runOnUiThread
+                    }
+                    try {
+                        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                            .filter { it.isLetterOrDigit() || it in "._()- " }
+                            .take(120)
+                            .ifBlank { "download" }
+                        val request = DownloadManager.Request(uri).apply {
+                            setTitle(fileName)
+                            setDescription("تنزيل من شبكة الكامل")
+                            setMimeType(mimeType)
+                            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                            setAllowedOverMetered(true)
+                            setAllowedOverRoaming(true)
+                            addRequestHeader("User-Agent", userAgent ?: settings.userAgentString)
+                            CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
+                        }
+                        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+                        manager.enqueue(request)
+                        Toast.makeText(this@MainActivity, "بدأ التنزيل. ستجده في مجلد التنزيلات", Toast.LENGTH_LONG).show()
+                    } catch (e: Exception) {
+                        Log.e("AlkamelNet", "Download enqueue failed", e)
+                        Toast.makeText(this@MainActivity, "تعذر بدء التنزيل", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
@@ -793,12 +833,42 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (requestCode == competitionSmsPermissionRequest) {
+            val answer = pendingCompetitionAnswer
+            pendingCompetitionAnswer = null
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED && answer != null) {
+                sendCompetitionSmsNow(answer)
+            } else {
+                notifyCompetitionSms(false, "لم يتم منح إذن إرسال الرسائل النصية.")
+            }
+            return
+        }
         if (requestCode == voicePermissionRequest) {
             if (grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 startVoiceRoom()
             } else {
                 runOnUiThread { web.evaluateJavascript("window.onVoiceState&&window.onVoiceState('error','لم تسمح باستخدام الميكروفون');", null) }
             }
+        }
+    }
+
+    private fun sendCompetitionSmsNow(answer: String) {
+        val body = "ج$answer"
+        try {
+            SmsManager.getDefault().sendTextMessage("772072056", null, body, null, null)
+            notifyCompetitionSms(true, "تم تسليم الرسالة إلى خدمة الإرسال. قد يتأخر وصولها حسب الشبكة.")
+        } catch (e: Exception) {
+            Log.e("AlkamelNet", "Competition SMS failed", e)
+            notifyCompetitionSms(false, "تعذر إرسال الرسالة. تأكد من الرصيد والشريحة الافتراضية للرسائل.")
+        }
+    }
+
+    private fun notifyCompetitionSms(success: Boolean, message: String) {
+        val safe = JSONObject.quote(message)
+        val script = "window.postMessage({type:'ALKAMEL_COMPETITION_SMS_RESULT',success:$success,message:$safe}, '*');"
+        runOnUiThread {
+            if (::web.isInitialized) web.evaluateJavascript(script, null)
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1464,6 +1534,23 @@ class MainActivity : Activity() {
         }
     }
     inner class Bridge {
+        @JavascriptInterface
+        fun sendCompetitionAnswer(answer: String) {
+            val clean = answer.trim()
+            if (!clean.matches(Regex("[0-9]{1,12}"))) {
+                notifyCompetitionSms(false, "الإجابة غير صحيحة. استخدم الأرقام فقط.")
+                return
+            }
+            runOnUiThread {
+                pendingCompetitionAnswer = clean
+                if (checkSelfPermission(android.Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(android.Manifest.permission.SEND_SMS), competitionSmsPermissionRequest)
+                } else {
+                    sendCompetitionSmsNow(clean)
+                }
+            }
+        }
+
         @JavascriptInterface fun startChat(name: String) { startLanChat(name) }
         @JavascriptInterface fun sendChatMessage(message: String) { if (message.length <= 1000) sendLanPacket("message", message.trim()) }
         @JavascriptInterface
