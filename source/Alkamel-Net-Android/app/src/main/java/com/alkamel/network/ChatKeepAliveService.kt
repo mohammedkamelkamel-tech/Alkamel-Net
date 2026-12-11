@@ -27,6 +27,8 @@ class ChatKeepAliveService : Service() {
         private const val NOTIFICATION_ID = 39127
         private const val EVENTS_CHANNEL_ID = "alkamel_events"
         private const val ADS_NOTIFICATION_ID = 48120
+        @Volatile
+        var isServiceRunning: Boolean = false
     }
 
     override fun onCreate() {
@@ -159,10 +161,18 @@ class ChatKeepAliveService : Service() {
             .setContentIntent(openApp)
             .build()
 
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            isServiceRunning = true
+        } catch (e: Exception) {
+            Log.e("AlkamelNet-Service", "Unable to start foreground service", e)
+            isServiceRunning = false
+            stopSelf()
+            return START_NOT_STICKY
         }
         return START_STICKY
     }
@@ -173,6 +183,7 @@ class ChatKeepAliveService : Service() {
     }
 
     private fun stopForegroundCompat() {
+        isServiceRunning = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
         else {
             @Suppress("DEPRECATION")
@@ -181,6 +192,7 @@ class ChatKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
         adsChecker.shutdownNow()
         super.onDestroy()
     }

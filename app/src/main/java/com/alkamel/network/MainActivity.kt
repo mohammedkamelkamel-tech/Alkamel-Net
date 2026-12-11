@@ -97,6 +97,9 @@ class MainActivity : Activity() {
     private val notificationChannelId = "alkamel_events"
     private val notificationPermissionRequest = 7413
     private var requestNotificationsOnResume = false
+    private var awaitingBackgroundActivation = false
+    private var awaitingBatterySettingsReturn = false
+    private var openedManualBatterySettings = false
     private val chatRunning = AtomicBoolean(false)
     private val chatRequested = AtomicBoolean(false)
     private val chatSessionGeneration = java.util.concurrent.atomic.AtomicInteger(0)
@@ -646,35 +649,159 @@ class MainActivity : Activity() {
     }
 
 
-    private fun ensureBackgroundService() {
+    private fun ensureBackgroundService(showErrorToast: Boolean = false): Boolean {
         val intent = Intent(this, ChatKeepAliveService::class.java).apply { action = ChatKeepAliveService.ACTION_START }
-        try {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+            true
         } catch (e: Exception) {
             Log.e("AlkamelNet", "Unable to keep app alive in background", e)
-            Toast.makeText(this, "تعذر تفعيل العمل في الخلفية. تحقق من إعدادات البطارية.", Toast.LENGTH_LONG).show()
+            if (showErrorToast) {
+                Toast.makeText(this, "تعذر بدء خدمة العمل في الخلفية. تحقق من إعدادات البطارية.", Toast.LENGTH_LONG).show()
+            }
+            false
         }
     }
 
     private fun showFirstRunSetupIfNeeded() {
         val prefs = getSharedPreferences("alkamel_app_setup", MODE_PRIVATE)
         if (prefs.getBoolean("first_run_setup_asked", false)) {
-            if (prefs.getBoolean("background_enabled", false)) ensureBackgroundService()
+            if (prefs.getBoolean("background_enabled", false)) {
+                val notifOk = BackgroundActivationHelper.hasNotificationPermission(this)
+                val batteryOk = BackgroundActivationHelper.isBatteryUnrestricted(this)
+                if (notifOk && batteryOk) {
+                    ensureBackgroundService()
+                } else {
+                    prefs.edit().putBoolean("background_enabled", false).putBoolean("background_verified", false).apply()
+                }
+            }
             return
         }
         AlertDialog.Builder(this)
             .setTitle("تفعيل عمل شبكة الكامل في الخلفية")
-            .setMessage("فعّل خدمة العمل في الخلفية لتستمر خدمات الشبكة والدردشة عند تصغير التطبيق. سنطلب إذن الإشعارات لتنبيهك بالرسائل والإعلانات المهمة.")
+            .setMessage("لتعمل خدمات شبكة الكامل والدردشة والإشعارات في الخلفية فعلياً دون توقف، يلزم السماح بالإشعارات ثم اختيار «Unrestricted» (غير مقيد) من إعدادات البطارية للتطبيق.")
             .setCancelable(false)
             .setNegativeButton("لاحقاً") { _, _ ->
-                prefs.edit().putBoolean("first_run_setup_asked", true).apply()
+                prefs.edit()
+                    .putBoolean("first_run_setup_asked", true)
+                    .putBoolean("background_enabled", false)
+                    .putBoolean("background_verified", false)
+                    .apply()
             }
             .setPositiveButton("تفعيل الآن") { _, _ ->
-                prefs.edit().putBoolean("first_run_setup_asked", true).putBoolean("background_enabled", true).apply()
-                ensureBackgroundService()
+                prefs.edit()
+                    .putBoolean("first_run_setup_asked", true)
+                    .putBoolean("background_enabled", false)
+                    .putBoolean("background_verified", false)
+                    .apply()
+                awaitingBackgroundActivation = true
+                openedManualBatterySettings = false
                 requestNotificationsOnResume = false
-                requestNotificationPermission()
-                Toast.makeText(this, "تم تفعيل خدمة العمل في الخلفية.", Toast.LENGTH_SHORT).show()
+                if (!BackgroundActivationHelper.hasNotificationPermission(this)) {
+                    requestNotificationPermission()
+                } else {
+                    continueBackgroundActivationAfterNotification()
+                }
+            }
+            .show()
+    }
+
+    private fun continueBackgroundActivationAfterNotification() {
+        if (isFinishing || isDestroyed) return
+        ensureBackgroundService()
+        if (!BackgroundActivationHelper.isBatteryUnrestricted(this)) {
+            awaitingBatterySettingsReturn = true
+            suppressNextBackgroundReset = true
+            Toast.makeText(
+                this,
+                "اختر «السماح» أو «Unrestricted» (غير مقيد) في إعدادات البطارية لتفعيل العمل في الخلفية.",
+                Toast.LENGTH_LONG
+            ).show()
+            val launched = BackgroundActivationHelper.requestUnrestrictedBatteryOrOpenSettings(this)
+            if (!launched) {
+                awaitingBatterySettingsReturn = false
+                awaitingBackgroundActivation = false
+                showBatteryUnrestrictedRequiredDialog(fromManualReturn = false)
+            }
+        } else {
+            verifyBackgroundActivationStatus(fromBatteryReturn = false)
+        }
+    }
+
+    private fun verifyBackgroundActivationStatus(fromBatteryReturn: Boolean, attempt: Int = 0) {
+        if (isFinishing || isDestroyed) return
+        if (attempt == 0 &&
+            BackgroundActivationHelper.hasNotificationPermission(this) &&
+            BackgroundActivationHelper.isBatteryUnrestricted(this) &&
+            !ChatKeepAliveService.isServiceRunning
+        ) {
+            ensureBackgroundService()
+        }
+        mainHandler.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            val status = BackgroundActivationHelper.getRealStatus(this)
+            if (status.notificationGranted && status.batteryUnrestricted && !status.serviceRunning && attempt < 2) {
+                verifyBackgroundActivationStatus(fromBatteryReturn, attempt + 1)
+                return@postDelayed
+            }
+            BackgroundActivationHelper.persistRealStatus(this, status)
+            awaitingBackgroundActivation = false
+            when {
+                status.isFullyActivated -> {
+                    openedManualBatterySettings = false
+                    Toast.makeText(
+                        this,
+                        "تم تفعيل خدمة العمل في الخلفية بنجاح (البطارية غير مقيدة).",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                !status.notificationGranted -> {
+                    Toast.makeText(
+                        this,
+                        "لم يتم التفعيل: يلزم السماح بإذن الإشعارات أولاً لتشغيل خدمة الخلفية.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                !status.batteryUnrestricted -> {
+                    showBatteryUnrestrictedRequiredDialog(fromManualReturn = fromBatteryReturn && openedManualBatterySettings)
+                }
+                else -> {
+                    Toast.makeText(
+                        this,
+                        "البطارية غير مقيدة لكن تعذر تأكيد تشغيل خدمة الخلفية حالياً؛ حاول مرة أخرى.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }, if (attempt == 0) 450L else 700L)
+    }
+
+    private fun showBatteryUnrestrictedRequiredDialog(fromManualReturn: Boolean) {
+        if (isFinishing || isDestroyed) return
+        val msg = if (fromManualReturn) {
+            "ما زال وضع البطارية للتطبيق على «Optimized» (محسّن) ولم يتم اختيار «Unrestricted» بعد.\n\nافتح إعدادات البطارية للتطبيق واختر «Unrestricted» (غير مقيد) ثم عُد للتطبيق للتحقق تلقائياً."
+        } else {
+            "لم يكتمل تفعيل العمل في الخلفية لأن وضع البطارية ما زال «Optimized» (محسّن).\n\nاضغط «فتح إعدادات البطارية» ثم اختر «البطارية / Battery» ← «Unrestricted» (غير مقيد)، وعند العودة سيتم تأكيد التفعيل تلقائياً."
+        }
+        AlertDialog.Builder(this)
+            .setTitle("مطلوب اختيار «Unrestricted» في البطارية")
+            .setMessage(msg)
+            .setCancelable(true)
+            .setNegativeButton("لاحقاً") { _, _ ->
+                awaitingBatterySettingsReturn = false
+                awaitingBackgroundActivation = false
+                BackgroundActivationHelper.persistRealStatus(this, BackgroundActivationHelper.getRealStatus(this))
+                Toast.makeText(this, "لم يتم تفعيل العمل في الخلفية (وضع البطارية ما زال Optimized).", Toast.LENGTH_LONG).show()
+            }
+            .setPositiveButton("فتح إعدادات البطارية") { _, _ ->
+                openedManualBatterySettings = true
+                awaitingBatterySettingsReturn = true
+                suppressNextBackgroundReset = true
+                val opened = BackgroundActivationHelper.openBatterySettingsScreen(this)
+                if (!opened) {
+                    awaitingBatterySettingsReturn = false
+                    Toast.makeText(this, "تعذر فتح إعدادات البطارية تلقائياً؛ افتح تفاصيل التطبيق واختر Unrestricted.", Toast.LENGTH_LONG).show()
+                }
             }
             .show()
     }
@@ -1028,6 +1155,24 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         suppressNextBackgroundReset = false
         wasStoppedInBackground = false
+        if (requestCode == notificationPermissionRequest) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (awaitingBackgroundActivation) {
+                if (granted) {
+                    continueBackgroundActivationAfterNotification()
+                } else {
+                    awaitingBackgroundActivation = false
+                    awaitingBatterySettingsReturn = false
+                    BackgroundActivationHelper.persistRealStatus(this, BackgroundActivationHelper.getRealStatus(this))
+                    Toast.makeText(
+                        this,
+                        "لم يتم تفعيل خدمة العمل في الخلفية: يلزم السماح بإذن الإشعارات أولاً.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            return
+        }
         if (requestCode == wifiScanPermissionRequest) {
             if (grantResults.size > 1 && grantResults[1] == PackageManager.PERMISSION_GRANTED) {
                 performNearbyWifiScan()
@@ -2582,6 +2727,20 @@ class MainActivity : Activity() {
         if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.onResume()
         if (::competitionOverlay.isInitialized) competitionOverlay.onResume()
         if (::hdPlayerOverlay.isInitialized) hdPlayerOverlay.onResume()
+        if (awaitingBatterySettingsReturn) {
+            awaitingBatterySettingsReturn = false
+            verifyBackgroundActivationStatus(fromBatteryReturn = true)
+        } else {
+            val setupPrefs = getSharedPreferences(BackgroundActivationHelper.PREFS_NAME, MODE_PRIVATE)
+            if (setupPrefs.getBoolean(BackgroundActivationHelper.KEY_BACKGROUND_ENABLED, false)) {
+                val real = BackgroundActivationHelper.getRealStatus(this)
+                if (!real.notificationGranted || !real.batteryUnrestricted) {
+                    BackgroundActivationHelper.persistRealStatus(this, real)
+                } else if (!real.serviceRunning) {
+                    ensureBackgroundService()
+                }
+            }
+        }
         if (requestNotificationsOnResume) {
             requestNotificationsOnResume = false
             requestNotificationPermission()
