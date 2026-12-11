@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - 'source/Alkamel-Net-Android/**'
+      - 'scripts/merge_alkamel_updates.py'
       - '.github/workflows/build-from-zip.yml'
   push:
     branches: [main]
     paths:
       - 'source/Alkamel-Net-Android/**'
+      - 'scripts/merge_alkamel_updates.py'
       - '.github/workflows/build-from-zip.yml'
 permissions:
   contents: write
@@ -18,19 +20,124 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Use the current repository Android project
+      - name: Extract the latest successful project package (build 375)
         shell: bash
         run: |
           set -euxo pipefail
-          PROJECT_DIR="$GITHUB_WORKSPACE/source/Alkamel-Net-Android"
-          test -s "$PROJECT_DIR/settings.gradle.kts"
-          test -s "$PROJECT_DIR/build.gradle.kts"
-          test -s "$PROJECT_DIR/app/build.gradle.kts"
+          BASE_PACKAGE="$GITHUB_WORKSPACE/Alkamel-Net-Full-Package-v2.0.0-code84-build-375.zip"
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://github.com/${{ github.repository }}/releases/download/alkamel-net-v2.0.0-code84-build-375/Alkamel-Net-Full-Package-v2.0.0-code84.zip" \
+            -o "$BASE_PACKAGE"
+          test -s "$BASE_PACKAGE"
+          mkdir -p "$GITHUB_WORKSPACE/base-package" "$GITHUB_WORKSPACE/extracted-source"
+          unzip -q "$BASE_PACKAGE" -d "$GITHUB_WORKSPACE/base-package"
+          mapfile -t PROJECT_ZIPS < <(find "$GITHUB_WORKSPACE/base-package" -type f -name 'Alkamel-Net-Android-Project-*.zip' | sort)
+          if [ "${#PROJECT_ZIPS[@]}" -ne 1 ]; then
+            echo "Expected exactly one Android project ZIP from build 375"
+            find "$GITHUB_WORKSPACE/base-package" -type f -maxdepth 5 -print
+            exit 1
+          fi
+          unzip -q "${PROJECT_ZIPS[0]}" -d "$GITHUB_WORKSPACE/extracted-source"
+          mapfile -t GRADLE_FILES < <(find "$GITHUB_WORKSPACE/extracted-source" -type f \( -name settings.gradle.kts -o -name settings.gradle \) | sort)
+          PROJECT_DIR=""
+          for SETTINGS in "${GRADLE_FILES[@]}"; do
+            CANDIDATE="$(dirname "$SETTINGS")"
+            if [ -f "$CANDIDATE/app/build.gradle.kts" ] || [ -f "$CANDIDATE/app/build.gradle" ]; then
+              PROJECT_DIR="$CANDIDATE"
+              break
+            fi
+          done
+          test -n "$PROJECT_DIR"
           test -s "$PROJECT_DIR/app/src/main/assets/home.html"
           test -s "$PROJECT_DIR/scripts/validate_project.py"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Building directly from source/Alkamel-Net-Android on the checked-out commit"
+          echo "Building from the latest successful project package: build 375"
           grep -nE 'versionName|versionCode' "$PROJECT_DIR/app/build.gradle.kts"
+          find "$PROJECT_DIR" -maxdepth 3 -type f -name '*gradle*' -print
+      - name: Merge approved home design into the original 2.0.0 project
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - "$GITHUB_WORKSPACE/source/Alkamel-Net-Android/app/src/main/assets/home.html" "$PROJECT_DIR/app/src/main/assets/home.html" <<'PY'
+          import pathlib,sys
+          source=pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          target_path=pathlib.Path(sys.argv[2])
+          target=target_path.read_text(encoding="utf-8")
+          def region(text,start_marker,end_marker,label):
+              start=text.find(start_marker)
+              if start<0: raise SystemExit("Missing "+label+" start")
+              end=text.find(end_marker,start)
+              if end<0: raise SystemExit("Missing "+label+" end")
+              return start,end+len(end_marker),text[start:end+len(end_marker)]
+          ss,se,style=region(source,"<style>","</style>","approved styles")
+          ts,te,_=region(target,"<style>","</style>","original styles")
+          target=target[:ts]+style+target[te:]
+          hs,he,header=region(source,'<header class="top">',"</header>","approved header")
+          th,th_end,_=region(target,'<header class="top">',"</header>","original header")
+          target=target[:th]+header+target[th_end:]
+          sh=source.find('<section id="home"')
+          she=source.find('<section id="support"',sh)
+          th=target.find('<section id="home"')
+          the=target.find('<section id="support"',th)
+          if min(sh,she,th,the)<0: raise SystemExit("Could not isolate complete home sections")
+          target=target[:th]+source[sh:she]+target[the:]
+          xs,xe,extra=region(source,'<script id="home-ui-enhancements">',"</script>","home enhancement script")
+          if '<script id="home-ui-enhancements">' in target:
+              txs,txe,_=region(target,'<script id="home-ui-enhancements">',"</script>","existing home enhancement script")
+              target=target[:txs]+extra+target[txe:]
+          else:
+              close=target.rfind("</body>")
+              if close<0: raise SystemExit("Original project body closing tag missing")
+              target=target[:close]+extra+target[close:]
+          target_path.write_text(target,encoding="utf-8")
+          for marker in ('id="homeCurrentSpeed"','id="homeTimeLeft"','id="homeRemain"','id="homeChatFeed"','id="homeBottomNav"','id="contest"','home-ui-enhancements'):
+              if marker not in target: raise SystemExit("Home merge check failed: "+marker)
+          print("PASS - reference home layout and contest section merged; original application scripts and native integration preserved")
+          PY
+      - name: Merge native card purchase, direct downloads, and contest SMS updates
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 "$GITHUB_WORKSPACE/scripts/merge_alkamel_updates.py" \
+            "$GITHUB_WORKSPACE/source/Alkamel-Net-Android" \
+            "$PROJECT_DIR"
+      - name: Restore approved launcher artwork
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ICON_B64="$PROJECT_DIR/app/src/main/res/drawable-nodpi/ic_launcher.webp.b64"
+          ICON="$PROJECT_DIR/app/src/main/res/drawable-nodpi/ic_launcher.webp"
+          if [ -s "$ICON_B64" ]; then
+            base64 --decode "$ICON_B64" > "$ICON"
+            rm "$ICON_B64"
+          elif [ -s "$ICON" ]; then
+            echo "Using launcher artwork already present in the 2.0.0 source archive"
+          else
+            echo "No WebP launcher artwork or approved base64 source found"
+            find "$PROJECT_DIR/app/src/main/res" -maxdepth 3 -type f | sort | head -120
+            exit 1
+          fi
+          python3 - "$ICON" <<'PY'
+          import pathlib,sys
+          p=pathlib.Path(sys.argv[1]); b=p.read_bytes()
+          if len(b)<4000 or b[:4]!=b'RIFF' or b[8:12]!=b'WEBP':
+              raise SystemExit('Invalid launcher artwork: expected a valid WebP file')
+          print(f'PASS - launcher artwork verified ({len(b)} bytes)')
+          PY
+          mkdir -p "$PROJECT_DIR/app/src/main/assets"
+          cp "$ICON" "$PROJECT_DIR/app/src/main/assets/brand-icon.webp"
+          python3 - "$ICON" "$PROJECT_DIR/app/src/main/assets/home.html" <<'PY'
+          import base64,pathlib,sys
+          icon=base64.b64encode(pathlib.Path(sys.argv[1]).read_bytes()).decode("ascii")
+          page=pathlib.Path(sys.argv[2])
+          html=page.read_text(encoding="utf-8")
+          old='src="brand-icon.webp"'
+          new='src="data:image/webp;base64,'+icon+'"'
+          if old not in html: raise SystemExit("Brand image source marker missing")
+          page.write_text(html.replace(old,new,1),encoding="utf-8")
+          print("PASS - approved launcher artwork embedded in home header")
+          PY
+          test -s "$PROJECT_DIR/app/src/main/assets/brand-icon.webp"
       - name: Inspect original portal UI source
         shell: bash
         run: |
@@ -100,14 +207,11 @@ jobs:
           if not version or not code: raise SystemExit("Missing versionName/versionCode in Gradle")
           if not re.fullmatch(r"\d+\.\d+\.\d+",version.group(1)): raise SystemExit("Invalid semantic versionName")
           if int(code.group(1))<1: raise SystemExit("Invalid versionCode")
-          next_code=int(code.group(1))+1
-          s,n=re.subn(r'(?m)^(\s*versionCode\s*=\s*)\d+',lambda m:m.group(1)+str(next_code),s,count=1)
-          if n!=1: raise SystemExit("Could not increment Android versionCode")
           p.write_text(s)
           with open(os.environ["GITHUB_ENV"],"a") as env:
               env.write("APP_VERSION="+version.group(1)+"\n")
-              env.write("VERSION_CODE="+str(next_code)+"\n")
-          print(f"Application ID set; build version {version.group(1)} ({next_code})")
+              env.write("VERSION_CODE="+code.group(1)+"\n")
+          print(f"Application ID set; preserving source version {version.group(1)} ({code.group(1)})")
           PY
       - uses: actions/setup-java@v4
         with:

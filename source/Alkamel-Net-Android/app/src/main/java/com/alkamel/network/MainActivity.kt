@@ -132,9 +132,9 @@ class MainActivity : Activity() {
     private var pendingDownloadRequest: DirectDownloadHelper.Request? = null
     private var pendingContestSmsDigits: String? = null
     private var askedDownloadNotificationPermission = false
-    private val storagePermissionRequest = 7414
-    private val smsPermissionRequest = 7415
-    private val downloadNotificationPermissionRequest = 7416
+    private val storagePermissionRequest = 7421
+    private val smsPermissionRequest = 7422
+    private val downloadNotificationPermissionRequest = 7423
     private var smsSentReceiverRegistered = false
     private val hideBannerRunnable = Runnable {
         if (::downloadBanner.isInitialized) downloadBanner.visibility = View.GONE
