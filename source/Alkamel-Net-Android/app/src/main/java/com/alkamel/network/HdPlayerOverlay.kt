@@ -60,20 +60,20 @@ class HdPlayerOverlay(
         private const val MAX_BOOST_GAIN_MB = 2200
 
         val CHANNELS: List<LiveChannel> = listOf(
-            LiveChannel("قناة HD", "http://10.10.10.10:8888/live/index.m3u8", "HD · HLS"),
-            LiveChannel("القناة 1", "http://30.30.30.30:8080/live/livestream_main.flv", "FLV"),
-            LiveChannel("القناة 2", "http://30.30.30.30:8080/live2/livestream_main.flv", "FLV"),
-            LiveChannel("القناة 3", "http://30.30.30.30:8080/live3/livestream_main.flv", "FLV"),
-            LiveChannel("القناة 4", "http://30.30.30.30:8080/live4/livestream_main.flv", "FLV"),
-            LiveChannel("القناة 5", "http://30.30.30.30:8080/live5/livestream_main.flv", "FLV"),
-            LiveChannel("القناة 6", "http://30.30.30.30:8080/live6/livestream_main.flv", "FLV"),
-            LiveChannel("القناة 7", "http://30.30.30.30:8080/live7/livestream_main.flv", "FLV"),
-            LiveChannel("القناة 8", "http://30.10.10.10:88/tmp_hls/livestream1/index.m3u8", "HLS"),
-            LiveChannel("القناة 9", "http://30.10.10.10:88/tmp_hls/livestream2/index.m3u8", "HLS"),
-            LiveChannel("القناة 10", "http://30.10.10.10:88/tmp_hls/livestream3/index.m3u8", "HLS"),
-            LiveChannel("القناة 11", "http://30.10.10.10:88/tmp_hls/livestream4/index.m3u8", "HLS"),
-            LiveChannel("القناة 12", "http://30.10.10.10:88/tmp_hls/livestream3/index.m3u8", "HLS"),
-            LiveChannel("القناة 13", "http://30.10.10.10:88/tmp_hls/livestream4/index.m3u8", "HLS"),
+            LiveChannel("قناة HD", "http://10.10.10.10:8888/live/index.m3u8", "مباشر"),
+            LiveChannel("القناة 1", "http://30.30.30.30:8080/live/livestream_main.flv", "مباشر"),
+            LiveChannel("القناة 2", "http://30.30.30.30:8080/live2/livestream_main.flv", "مباشر"),
+            LiveChannel("القناة 3", "http://30.30.30.30:8080/live3/livestream_main.flv", "مباشر"),
+            LiveChannel("القناة 4", "http://30.30.30.30:8080/live4/livestream_main.flv", "مباشر"),
+            LiveChannel("القناة 5", "http://30.30.30.30:8080/live5/livestream_main.flv", "مباشر"),
+            LiveChannel("القناة 6", "http://30.30.30.30:8080/live6/livestream_main.flv", "مباشر"),
+            LiveChannel("القناة 7", "http://30.30.30.30:8080/live7/livestream_main.flv", "مباشر"),
+            LiveChannel("القناة 8", "http://30.10.10.10:88/tmp_hls/livestream1/index.m3u8", "مباشر"),
+            LiveChannel("القناة 9", "http://30.10.10.10:88/tmp_hls/livestream2/index.m3u8", "مباشر"),
+            LiveChannel("القناة 10", "http://30.10.10.10:88/tmp_hls/livestream3/index.m3u8", "مباشر"),
+            LiveChannel("القناة 11", "http://30.10.10.10:88/tmp_hls/livestream4/index.m3u8", "مباشر"),
+            LiveChannel("القناة 12", "http://30.10.10.10:88/tmp_hls/livestream3/index.m3u8", "مباشر"),
+            LiveChannel("القناة 13", "http://30.10.10.10:88/tmp_hls/livestream4/index.m3u8", "مباشر"),
         )
 
         val ALLOWED_STREAM_URLS: Set<String> = CHANNELS.mapTo(LinkedHashSet()) { it.url }
@@ -609,52 +609,10 @@ class HdPlayerOverlay(
         playbackRow.addView(vlcBtn, LinearLayout.LayoutParams(actionLp))
         playbackRow.addView(mxBtn, LinearLayout.LayoutParams(actionLp))
 
-        // --- Prominent FHD Option Banner (http://10.10.10.10:9999/) ---
+        // FHD banner hidden per user request so controls flow directly into the channel list
         fhdBannerButton = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            isClickable = true
-            isFocusable = true
-            minimumHeight = dp(52)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.rgb(9, 74, 46), Color.rgb(14, 98, 60))
-            ).apply {
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(2), Color.rgb(250, 204, 21))
-            }
-            contentDescription = "لمشاهدة FHD"
-            setOnClickListener {
-                close(notifyClosed = false)
-                onOpenFhdRequested(FHD_PORTAL_URL)
-            }
+            visibility = View.GONE
         }
-        val fhdTag = TextView(activity).apply {
-            text = "1080p FHD"
-            setTextColor(Color.rgb(5, 46, 22))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(9), dp(4), dp(9), dp(4))
-            background = roundedBg(Color.rgb(250, 204, 21), Color.rgb(250, 204, 21), dp(999))
-        }
-        val fhdLabel = TextView(activity).apply {
-            text = "لمشاهدة FHD اضغط هنا"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-        }
-        val fhdArrow = TextView(activity).apply {
-            text = "◀"
-            setTextColor(Color.rgb(253, 224, 71))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        fhdBannerButton.addView(fhdTag, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        fhdBannerButton.addView(fhdLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        fhdBannerButton.addView(fhdArrow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         // --- 14-Channel Fast Switcher Grid ---
         channelGridHeader = LinearLayout(activity).apply {
@@ -694,12 +652,6 @@ class HdPlayerOverlay(
         normalControlDeck.addView(sliderRow)
         normalControlDeck.addView(presetRow)
         normalControlDeck.addView(playbackRow)
-        normalControlDeck.addView(
-            fhdBannerButton,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(10)
-            }
-        )
         normalControlDeck.addView(channelGridHeader)
         normalControlDeck.addView(channelGridContainer)
 
@@ -895,7 +847,7 @@ class HdPlayerOverlay(
                 ellipsize = TextUtils.TruncateAt.END
             }
             val subView = TextView(activity).apply {
-                text = "🟢 ${ch.protocolLabel}"
+                text = "🟢 مباشر"
                 setTextColor(Color.rgb(154, 214, 238))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 typeface = Typeface.DEFAULT_BOLD
@@ -992,7 +944,7 @@ class HdPlayerOverlay(
     private fun updateModeVisibility() {
         val showMulti = multiChannelMode
         activeChannelBanner.visibility = if (showMulti) View.VISIBLE else View.GONE
-        fhdBannerButton.visibility = if (showMulti) View.VISIBLE else View.GONE
+        fhdBannerButton.visibility = View.GONE
         channelGridHeader.visibility = if (showMulti) View.VISIBLE else View.GONE
         channelGridContainer.visibility = if (showMulti) View.VISIBLE else View.GONE
         cinemaPrevChBtn.visibility = if (showMulti) View.VISIBLE else View.GONE
@@ -1000,7 +952,6 @@ class HdPlayerOverlay(
     }
 
     private fun refreshChannelSelectionUi() {
-        val ch = CHANNELS.getOrNull(currentChannelIndex)
         val displayTitle = if (multiChannelMode) {
             "البث المباشر الرئيسي · $currentChannelName"
         } else {
@@ -1008,11 +959,10 @@ class HdPlayerOverlay(
         }
         titleText.text = displayTitle
         cinemaTitleText.text = "$currentChannelName  "
-        activeChannelBanner.text = "📺 تعمل الآن: $currentChannelName (${ch?.protocolLabel ?: "LIVE"})"
+        activeChannelBanner.text = "📺 تعمل الآن: $currentChannelName · بث مباشر"
 
         channelButtons.forEachIndexed { idx, card ->
             val selected = idx == currentChannelIndex
-            val item = CHANNELS[idx]
             if (selected) {
                 card.background = GradientDrawable(
                     GradientDrawable.Orientation.TOP_BOTTOM,
@@ -1022,12 +972,12 @@ class HdPlayerOverlay(
                     setStroke(dp(2), Color.rgb(250, 204, 21))
                 }
                 channelTitleViews[idx].setTextColor(Color.rgb(253, 224, 71))
-                channelSubViews[idx].text = "🔴 يعمل الآن · ${item.protocolLabel}"
+                channelSubViews[idx].text = "🔴 يعمل الآن"
                 channelSubViews[idx].setTextColor(Color.rgb(134, 239, 172))
             } else {
                 card.background = roundedBg(Color.rgb(12, 31, 56), Color.rgb(34, 96, 138), dp(14))
                 channelTitleViews[idx].setTextColor(Color.WHITE)
-                channelSubViews[idx].text = "🟢 ${item.protocolLabel}"
+                channelSubViews[idx].text = "🟢 مباشر"
                 channelSubViews[idx].setTextColor(Color.rgb(154, 214, 238))
             }
         }
