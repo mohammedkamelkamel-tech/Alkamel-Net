@@ -1857,7 +1857,8 @@ function resetStuckSectionControls(pageId){
   }catch(e){}
 }
 
-window.showPage=function(rawId){
+const pageHistoryStack=[];
+window.showPage=function(rawId,isBackStep){
   dismissTransientUi();
   if(rawId==='support3'){
     window.openCardPurchase();
@@ -1873,6 +1874,17 @@ window.showPage=function(rawId){
   const id=(rawId==='support4'&&!hasAppBlockSupport4)?'contest':rawId;
   const target=el(id);
   if(!target||!target.classList.contains('page'))return;
+
+  const prevActive=document.querySelector('.page.active');
+  const prevId=prevActive?.id||'';
+  if(id==='home'){
+    pageHistoryStack.length=0;
+  }else if(!isBackStep&&prevId&&prevId!==id){
+    if(pageHistoryStack[pageHistoryStack.length-1]!==prevId){
+      pageHistoryStack.push(prevId);
+      if(pageHistoryStack.length>24)pageHistoryStack.shift();
+    }
+  }
 
   if(id!=='ads'&&typeof window.stopAdsTimer==='function'){
     try{window.stopAdsTimer();}catch(e){}
@@ -1932,19 +1944,34 @@ window.showPage=function(rawId){
 
 window.appBack=function(){
   const menu=el('homeQuickMenu');
-  if(menu){menu.remove();return;}
+  if(menu){menu.remove();return 'handled';}
   const modal=el('privateModalBackdrop');
-  if(modal&&modal.classList.contains('show')){modal.classList.remove('show');return;}
+  if(modal&&modal.classList.contains('show')){modal.classList.remove('show');return 'handled';}
   const active=document.querySelector('.page.active');
   const activeId=active?.id||'home';
-  if(activeId==='privateChat'){window.showPage('chatRoom');return;}
+  if(activeId==='home')return 'at_home';
+  if(activeId==='privateChat'){window.showPage('chatRoom',true);return 'handled';}
   if(activeId==='chatRoom'){
-    if(typeof window.leaveChatPage==='function')window.leaveChatPage();
-    else window.showPage('home');
-    return;
+    let prev='home';
+    while(pageHistoryStack.length){
+      const cand=pageHistoryStack.pop();
+      if(cand&&cand!=='chatRoom'&&cand!=='privateChat'&&cand!=='chat'&&el(cand)){prev=cand;break;}
+    }
+    window.showPage(prev,true);
+    return 'handled';
   }
-  if(/^support[1-6]$/.test(activeId)){window.showPage('support');return;}
-  if(activeId!=='home'){window.showPage('home');return;}
+  if(/^support[1-6]$/.test(activeId)){
+    while(pageHistoryStack.length&&pageHistoryStack[pageHistoryStack.length-1]==='support')pageHistoryStack.pop();
+    window.showPage('support',true);
+    return 'handled';
+  }
+  let target='home';
+  while(pageHistoryStack.length){
+    const cand=pageHistoryStack.pop();
+    if(cand&&cand!==activeId&&el(cand)){target=cand;break;}
+  }
+  window.showPage(target,true);
+  return 'handled';
 };
 
 wrap('startNetworkTest',()=>{networkTestStartedAt=Date.now();});

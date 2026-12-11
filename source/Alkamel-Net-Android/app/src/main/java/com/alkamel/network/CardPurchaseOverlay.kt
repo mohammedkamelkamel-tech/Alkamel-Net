@@ -3,6 +3,8 @@ package com.alkamel.network
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -133,10 +135,76 @@ class CardPurchaseOverlay(
             )
         )
 
+        val BLOCKED_LAUNCHER_PACKAGES = setOf(
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.apps.searchlite",
+            "com.google.android.gms",
+            "com.android.chrome",
+            "com.chrome.beta",
+            "com.sec.android.app.sbrowser",
+            "org.mozilla.firefox",
+            "com.microsoft.emmx",
+            "com.opera.browser",
+            "com.ucmobile.intl"
+        )
+
+        private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$")
+
+        fun isBlockedLauncherPackage(pkg: String?): Boolean {
+            val clean = pkg?.trim()?.lowercase().orEmpty()
+            return clean.isBlank() || clean in BLOCKED_LAUNCHER_PACKAGES
+        }
+
+        fun extractRealTargetPackage(rawUrl: String?, fallbackUrl: String? = null): String? {
+            if (!rawUrl.isNullOrBlank()) {
+                val lower = rawUrl.lowercase()
+                if (lower.startsWith("intent://")) {
+                    val hostCandidate = rawUrl.substringAfter("intent://", "")
+                        .substringBefore("#Intent")
+                        .substringBefore('/')
+                        .substringBefore('?')
+                        .trim()
+                    if (PACKAGE_NAME_REGEX.matches(hostCandidate) && !isBlockedLauncherPackage(hostCandidate)) {
+                        return hostCandidate
+                    }
+                }
+                val parsedUri = runCatching { Uri.parse(rawUrl) }.getOrNull()
+                val directId = parsedUri?.getQueryParameter("id")?.trim()
+                if (!directId.isNullOrBlank() && PACKAGE_NAME_REGEX.matches(directId) && !isBlockedLauncherPackage(directId)) {
+                    return directId
+                }
+            }
+            if (!fallbackUrl.isNullOrBlank()) {
+                val fbUri = runCatching { Uri.parse(fallbackUrl) }.getOrNull()
+                val fbId = fbUri?.getQueryParameter("id")?.trim()
+                if (!fbId.isNullOrBlank() && PACKAGE_NAME_REGEX.matches(fbId) && !isBlockedLauncherPackage(fbId)) {
+                    return fbId
+                }
+            }
+            if (!rawUrl.isNullOrBlank()) {
+                val pkgMatch = Regex("(?:^|;)package=([^;]+)").find(rawUrl)?.groupValues?.getOrNull(1)?.trim()
+                if (!pkgMatch.isNullOrBlank() && PACKAGE_NAME_REGEX.matches(pkgMatch) && !isBlockedLauncherPackage(pkgMatch)) {
+                    return pkgMatch
+                }
+            }
+            return null
+        }
+
         private const val WALLET_TRACKER_JS = """
             (function(){
               if(window.__alkamelWalletTrackerInstalled) return;
               window.__alkamelWalletTrackerInstalled = true;
+              var WALLET_PKG_BY_KEY = {
+                jaib: 'com.ahd.jaib',
+                jawali: 'com.ama.wecashmobileapp',
+                jawaly: 'com.ama.wecashmobileapp',
+                onecash: 'com.one.onecustomer',
+                floosak: 'co.ysys.floosak',
+                kuraimi: 'com.kuraimi.mfloos',
+                cash: 'com.tamkeen.cash',
+                mobilemoney: 'com.cacbank.mobilemoney',
+                sabacash: 'com.sabacash.app'
+              };
               function cardContextFrom(el){
                 var cur = el;
                 for(var i=0;i<6 && cur;i++){
@@ -148,6 +216,40 @@ class CardPurchaseOverlay(
                 }
                 return (el && (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '')) || '';
               }
+              function extractPkgFromHref(href, key){
+                var h = String(href || '');
+                var mHost = h.match(/^intent:\/\/([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)(?:[\/#?]|$)/);
+                if(mHost && mHost[1] && mHost[1].toLowerCase() !== 'com.google.android.googlequicksearchbox'){
+                  return mHost[1];
+                }
+                var mId = h.match(/(?:id=|id%3D)([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)/i);
+                if(mId && mId[1] && mId[1].toLowerCase() !== 'com.google.android.googlequicksearchbox'){
+                  return mId[1];
+                }
+                var k = String(key || '').toLowerCase().trim();
+                return WALLET_PKG_BY_KEY[k] || '';
+              }
+              function extractFallbackFromHref(href){
+                var h = String(href || '');
+                var m = h.match(/S\.browser_fallback_url=([^;]+)/);
+                if(!m || !m[1]) return '';
+                try { return decodeURIComponent(m[1]); } catch(e) { return m[1]; }
+              }
+              function rewriteGoogleQuickSearchLinks(){
+                try{
+                  var links = document.querySelectorAll('a[href*="com.google.android.googlequicksearchbox"], a[data-public-open]');
+                  for(var i=0;i<links.length;i++){
+                    var a = links[i];
+                    var href = a.getAttribute('href') || '';
+                    var key = (a.getAttribute('data-public-open') || '').toLowerCase().trim();
+                    var realPkg = extractPkgFromHref(href, key);
+                    if(realPkg && href.indexOf('com.google.android.googlequicksearchbox') !== -1){
+                      var fixed = href.replace(/package=com\.google\.android\.googlequicksearchbox/gi, 'package=' + realPkg);
+                      a.setAttribute('href', fixed);
+                    }
+                  }
+                }catch(e){}
+              }
               function capture(ev){
                 try{
                   var t = ev.target && ev.target.closest ? ev.target.closest('button,a,[onclick]') : ev.target;
@@ -158,7 +260,44 @@ class CardPurchaseOverlay(
                   }
                 }catch(e){}
               }
+              function interceptWalletClick(ev){
+                try{
+                  var a = ev.target && ev.target.closest ? ev.target.closest('a[data-public-open],a[href^="intent://"],a[href*="com.google.android.googlequicksearchbox"]') : null;
+                  if(!a) return;
+                  var key = (a.getAttribute('data-public-open') || '').toLowerCase().trim();
+                  var href = a.getAttribute('href') || '';
+                  var realPkg = extractPkgFromHref(href, key);
+                  if(!realPkg && !key) return;
+                  var num = (a.getAttribute('data-number') || '').trim();
+                  if(!num){
+                    var box = a.closest ? a.closest('.wallet-card,.number-box,article,section,div') : null;
+                    var numEl = box ? box.querySelector('.number-value,[data-number]') : null;
+                    if(numEl) num = (numEl.getAttribute('data-number') || numEl.textContent || '').replace(/[^0-9+]/g,'').trim();
+                  }
+                  var fb = extractFallbackFromHref(href);
+                  var ctx = cardContextFrom(a);
+                  if(ctx && window.CardWalletBridge && typeof window.CardWalletBridge.rememberWalletContext === 'function'){
+                    window.CardWalletBridge.rememberWalletContext(ctx);
+                  }
+                  if(window.CardWalletBridge && typeof window.CardWalletBridge.copyAndOpenWallet === 'function'){
+                    ev.preventDefault();
+                    ev.stopImmediatePropagation();
+                    try{
+                      var origText = a.getAttribute('data-orig-label') || a.textContent || 'نسخ وفتح';
+                      a.setAttribute('data-orig-label', origText);
+                      a.textContent = 'تم النسخ ✓';
+                      setTimeout(function(){ a.textContent = origText; }, 1600);
+                    }catch(e){}
+                    window.CardWalletBridge.copyAndOpenWallet(num, key, realPkg, fb);
+                  }
+                }catch(e){}
+              }
+              rewriteGoogleQuickSearchLinks();
+              if(window.MutationObserver && document.body){
+                new MutationObserver(rewriteGoogleQuickSearchLinks).observe(document.body, { childList: true, subtree: true });
+              }
               document.addEventListener('pointerdown', capture, true);
+              document.addEventListener('click', interceptWalletClick, true);
               document.addEventListener('click', capture, true);
             })();
         """
@@ -171,6 +310,28 @@ class CardPurchaseOverlay(
             if (clean.isNotEmpty()) {
                 lastWalletHint = clean
                 lastWalletHintAtMs = System.currentTimeMillis()
+            }
+        }
+
+        @JavascriptInterface
+        fun copyAndOpenWallet(number: String?, walletKey: String?, targetPkg: String?, fallbackUrl: String?) {
+            activity.runOnUiThread {
+                val cleanNumber = number?.trim().orEmpty()
+                if (cleanNumber.isNotEmpty()) {
+                    runCatching {
+                        val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("رقم المحفظة", cleanNumber))
+                        Toast.makeText(activity, "تم نسخ الرقم $cleanNumber وجاري فتح المحفظة", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                val cleanKey = walletKey?.trim()?.lowercase().orEmpty()
+                val explicitPkg = targetPkg?.trim()?.takeIf { !isBlockedLauncherPackage(it) && PACKAGE_NAME_REGEX.matches(it) }
+                    ?: extractRealTargetPackage(null, fallbackUrl)
+                val spec = WALLET_SPECS.firstOrNull { it.key == cleanKey }
+                    ?: matchWalletSpec(explicitPkg, cleanKey, fallbackUrl, recentWalletHint())
+                if (!launchWalletDirectlyOrStore(spec, explicitPkg)) {
+                    showLinkError("تطبيق المحفظة غير مثبت على جهازك حالياً")
+                }
             }
         }
     }
@@ -713,36 +874,37 @@ class CardPurchaseOverlay(
 
     private fun launchWalletDirectlyOrStore(spec: WalletSpec?, explicitPkg: String? = null): Boolean {
         val tried = mutableSetOf<String>()
+        val safeExplicitPkg = explicitPkg?.trim()?.takeIf { !isBlockedLauncherPackage(it) }
 
-        if (!explicitPkg.isNullOrBlank()) {
-            tried.add(explicitPkg)
-            if (tryLaunchPackage(explicitPkg)) return true
+        if (!safeExplicitPkg.isNullOrBlank()) {
+            tried.add(safeExplicitPkg)
+            if (tryLaunchPackage(safeExplicitPkg)) return true
         }
 
         if (spec != null) {
             for (pkg in spec.packageCandidates) {
-                if (tried.add(pkg) && tryLaunchPackage(pkg)) {
+                if (!isBlockedLauncherPackage(pkg) && tried.add(pkg) && tryLaunchPackage(pkg)) {
                     return true
                 }
             }
             val dynamicPkg = findInstalledWalletPackage(spec)
-            if (!dynamicPkg.isNullOrBlank() && tried.add(dynamicPkg) && tryLaunchPackage(dynamicPkg)) {
+            if (!dynamicPkg.isNullOrBlank() && !isBlockedLauncherPackage(dynamicPkg) && tried.add(dynamicPkg) && tryLaunchPackage(dynamicPkg)) {
                 return true
             }
-            val storePkg = explicitPkg?.takeIf { it.contains('.') } ?: spec.primaryPackage
-            if (openPlayStoreFallback(storePkg)) {
+            val storePkg = safeExplicitPkg?.takeIf { it.contains('.') } ?: spec.primaryPackage
+            if (!isBlockedLauncherPackage(storePkg) && openPlayStoreFallback(storePkg)) {
                 Toast.makeText(activity, "تطبيق المحفظة غير مثبت؛ تم فتح صفحة التطبيق في المتجر", Toast.LENGTH_SHORT).show()
                 return true
             }
             return showLinkError("تطبيق المحفظة غير مثبت على جهازك حالياً")
         }
 
-        if (!explicitPkg.isNullOrBlank()) {
-            val dynamicByPkg = findInstalledPackageByToken(explicitPkg.substringAfterLast('.'))
-            if (!dynamicByPkg.isNullOrBlank() && tried.add(dynamicByPkg) && tryLaunchPackage(dynamicByPkg)) {
+        if (!safeExplicitPkg.isNullOrBlank()) {
+            val dynamicByPkg = findInstalledPackageByToken(safeExplicitPkg.substringAfterLast('.'))
+            if (!dynamicByPkg.isNullOrBlank() && !isBlockedLauncherPackage(dynamicByPkg) && tried.add(dynamicByPkg) && tryLaunchPackage(dynamicByPkg)) {
                 return true
             }
-            if (openPlayStoreFallback(explicitPkg)) {
+            if (openPlayStoreFallback(safeExplicitPkg)) {
                 Toast.makeText(activity, "تطبيق المحفظة غير مثبت؛ تم فتح صفحة التطبيق في المتجر", Toast.LENGTH_SHORT).show()
                 return true
             }
@@ -890,23 +1052,25 @@ class CardPurchaseOverlay(
             }
         }.getOrNull()
 
-        val pkg = parsed?.`package`?.takeIf { it.isNotBlank() }
-            ?: extractIntentToken(rawUrl, "package")
         val fallbackUrl = parsed?.getStringExtra("browser_fallback_url")?.takeIf { it.isNotBlank() }
             ?: extractIntentToken(rawUrl, "S.browser_fallback_url")?.let { Uri.decode(it) }
+        val rawIntentPkg = parsed?.`package`?.takeIf { it.isNotBlank() }
+            ?: extractIntentToken(rawUrl, "package")
+        val realPkg = extractRealTargetPackage(rawUrl, fallbackUrl)
+            ?: rawIntentPkg?.takeIf { !isBlockedLauncherPackage(it) }
         val innerScheme = extractIntentToken(rawUrl, "scheme")?.lowercase()
         val hint = recentWalletHint()
-        val spec = matchWalletSpec(pkg, innerScheme, rawUrl, fallbackUrl, hint)
+        val spec = matchWalletSpec(realPkg, innerScheme, rawUrl, fallbackUrl, hint)
 
-        // 1. Try launching the explicit target package directly via Launcher Activity
-        if (!pkg.isNullOrBlank() && tryLaunchPackage(pkg)) {
+        // 1. Always launch the REAL wallet package directly (NEVER com.google.android.googlequicksearchbox!)
+        if (!realPkg.isNullOrBlank() && tryLaunchPackage(realPkg)) {
             return true
         }
 
         // 2. Try verified package aliases & installed app discovery for the matched wallet
         if (spec != null) {
             for (candidate in spec.packageCandidates) {
-                if (candidate != pkg && tryLaunchPackage(candidate)) {
+                if (candidate != realPkg && tryLaunchPackage(candidate)) {
                     return true
                 }
             }
@@ -916,17 +1080,21 @@ class CardPurchaseOverlay(
             }
         }
 
-        // 3. Try the parsed intent directly
-        if (parsed != null && tryStartActivity(parsed)) {
-            return true
+        // 3. Try the parsed intent directly ONLY when it does NOT target Google Search / a browser
+        if (parsed != null && !isBlockedLauncherPackage(parsed.`package`) && innerScheme != "android-app") {
+            if (tryStartActivity(parsed)) {
+                return true
+            }
         }
 
-        // 4. Try opening the inner scheme directly (with or without explicit package)
-        if (!innerScheme.isNullOrBlank() && innerScheme != "intent" && innerScheme != "http" && innerScheme != "https") {
+        // 4. Try opening a non-blocked inner custom scheme (skip android-app which resolves to Google app!)
+        if (!innerScheme.isNullOrBlank() &&
+            innerScheme !in setOf("intent", "http", "https", "android-app")
+        ) {
             val schemeTarget = buildInnerSchemeUri(rawUrl, innerScheme)
-            if (!pkg.isNullOrBlank()) {
+            if (!realPkg.isNullOrBlank()) {
                 val scoped = Intent(Intent.ACTION_VIEW, schemeTarget).apply {
-                    setPackage(pkg)
+                    setPackage(realPkg)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 if (tryStartActivity(scoped)) return true
@@ -937,8 +1105,8 @@ class CardPurchaseOverlay(
         }
 
         // 5. Open Google Play Store page for the real wallet package (NEVER redirect to Google Search!)
-        val storePkg = spec?.primaryPackage ?: pkg
-        if (!storePkg.isNullOrBlank() && openPlayStoreFallback(storePkg)) {
+        val storePkg = realPkg ?: spec?.primaryPackage
+        if (!storePkg.isNullOrBlank() && !isBlockedLauncherPackage(storePkg) && openPlayStoreFallback(storePkg)) {
             Toast.makeText(activity, "تطبيق المحفظة غير مثبت؛ تم فتح صفحة التطبيق في المتجر", Toast.LENGTH_SHORT).show()
             return true
         }
@@ -958,6 +1126,7 @@ class CardPurchaseOverlay(
     }
 
     private fun tryLaunchPackage(packageName: String): Boolean {
+        if (isBlockedLauncherPackage(packageName)) return false
         val launchIntent = runCatching {
             activity.packageManager.getLaunchIntentForPackage(packageName)
         }.getOrNull() ?: return false

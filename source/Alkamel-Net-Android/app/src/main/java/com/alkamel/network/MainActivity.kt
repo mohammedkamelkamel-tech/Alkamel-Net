@@ -125,7 +125,9 @@ class MainActivity : Activity() {
     @Volatile private var currentPageId: String = "home"
     @Volatile private var lastLoadedWebUrl: String = ""
     @Volatile private var hasLoadedContent: Boolean = false
+    @Volatile private var bridgeAttached: Boolean = false
     @Volatile private var bridgeRecoveryAttempted: Boolean = false
+    private var backInvokedCallback: android.window.OnBackInvokedCallback? = null
     private val loadingSafetyRunnable = Runnable {
         if (::loading.isInitialized) loading.visibility = View.GONE
     }
@@ -207,8 +209,8 @@ class MainActivity : Activity() {
         root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(7, 20, 38)) }
         web = WebView(this).apply {
             setBackgroundColor(Color.rgb(7, 20, 38))
-            // Keep the single WebView warm and hardware accelerated for faster LAN navigation.
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            // Rely on the window's hardware acceleration without forcing an offscreen hardware
+            // layer, which can stall touch dispatch and repaints after pause/resume on Android 12-15.
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
@@ -288,6 +290,7 @@ class MainActivity : Activity() {
                 handleWebDownload(url, userAgent, contentDisposition, mimetype, this.url)
             }
             addJavascriptInterface(Bridge(), "AndroidBridge")
+            bridgeAttached = true
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                     val uri = request?.url ?: return null
@@ -383,9 +386,15 @@ class MainActivity : Activity() {
                     // bridge attached for that embedded home document; remote service pages
                     // still have the bridge removed.
                     if (urlIsLocal(url) || isLiveCompetitionPage(url) || url?.startsWith("data:") == true) {
-                        view?.addJavascriptInterface(Bridge(), "AndroidBridge")
+                        if (!bridgeAttached) {
+                            view?.addJavascriptInterface(Bridge(), "AndroidBridge")
+                            bridgeAttached = true
+                        }
                     } else if (!url.isNullOrBlank() && url != "about:blank") {
-                        view?.removeJavascriptInterface("AndroidBridge")
+                        if (bridgeAttached) {
+                            view?.removeJavascriptInterface("AndroidBridge")
+                            bridgeAttached = false
+                        }
                     }
                     // Avoid flashing the full-screen loader for quick local or LAN page transitions.
                     if (urlIsLocal(url) || url?.startsWith("data:") == true || url?.startsWith("http://30.") == true || url?.startsWith("http://10.") == true) {
@@ -558,20 +567,64 @@ class MainActivity : Activity() {
         errorPanel.visibility = View.GONE
         downloadBanner.visibility = View.GONE
         setContentView(root)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val callback = android.window.OnBackInvokedCallback {
+                handleBackNavigation()
+            }
+            backInvokedCallback = callback
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                callback
+            )
+        }
         registerSmsSentReceiver()
         createEventNotificationChannel()
         showFirstRunSetupIfNeeded()
         // Initialize the hidden portal WebView only when a subscriber changes a setting.
         // Avoid loading a second k.com page during normal app startup.
 
-        // Always reopen the Home screen cleanly and refresh data on recreation or launch.
+        // Preserve active screen, section, external page, or overlay across recreation.
         if (savedInstanceState != null) {
-            currentPageId = "home"
-            pendingPageAfterHome = null
-            verifyPrivateNetworkAccess(showLoader = false) { loadHome() }
+            val savedPage = savedInstanceState.getString(STATE_ACTIVE_PAGE)
+                ?.takeIf { VALID_PAGE_ID_REGEX.matches(it) } ?: "home"
+            val savedUrl = savedInstanceState.getString(STATE_ACTIVE_URL).orEmpty()
+            val savedCardOpen = savedInstanceState.getBoolean(STATE_CARD_OPEN, false)
+            val savedCardUrl = savedInstanceState.getString(STATE_CARD_URL).orEmpty()
+            val savedHdOpen = savedInstanceState.getBoolean(STATE_HD_OPEN, false)
+            val savedHdVolume = savedInstanceState.getInt(STATE_HD_VOLUME, 100)
+            val savedCompetitionOpen = savedInstanceState.getBoolean(STATE_COMPETITION_OPEN, false)
+            val savedCompetitionUrl = savedInstanceState.getString(STATE_COMPETITION_URL).orEmpty()
+            val savedCompetitionDraft = savedInstanceState.getString(STATE_COMPETITION_DRAFT)
+
+            currentPageId = savedPage
+            pendingPageAfterHome = savedPage.takeIf { it != "home" }
+
+            verifyPrivateNetworkAccess(showLoader = false) {
+                if (savedUrl.isNotBlank() && isExternalServiceUrl(savedUrl)) {
+                    lastLoadedWebUrl = savedUrl
+                    web.loadUrl(savedUrl)
+                } else {
+                    loadHome()
+                }
+                when {
+                    savedHdOpen -> hdPlayerOverlay.open(HdPlayerOverlay.HD_STREAM_URL, savedHdVolume)
+                    savedCompetitionOpen -> competitionOverlay.open(
+                        savedCompetitionUrl.ifBlank { CompetitionOverlay.COMPETITION_URL },
+                        savedCompetitionDraft
+                    )
+                    savedCardOpen -> cardPurchaseOverlay.open(
+                        savedCardUrl.ifBlank { CardPurchaseOverlay.CARD_PURCHASE_URL }
+                    )
+                }
+            }
         } else {
             verifyPrivateNetworkAccess(showLoader = true) { loadHome() }
         }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) setIntent(intent)
     }
 
 
@@ -1320,12 +1373,14 @@ class MainActivity : Activity() {
                     spec.keywords.any { lowerRaw.contains(it.lowercase(java.util.Locale.ROOT)) }
             }
             fun launchPkg(pkg: String): Boolean {
+                if (CardPurchaseOverlay.isBlockedLauncherPackage(pkg)) return false
                 val launch = packageManager.getLaunchIntentForPackage(pkg)?.apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 } ?: return false
                 return runCatching { startActivity(launch); true }.getOrDefault(false)
             }
             fun openStorePage(pkg: String): Boolean {
+                if (CardPurchaseOverlay.isBlockedLauncherPackage(pkg)) return false
                 val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (runCatching { startActivity(market); true }.getOrDefault(false)) return true
                 val play = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1338,7 +1393,7 @@ class MainActivity : Activity() {
                 val installed = runCatching { packageManager.getInstalledApplications(0) }.getOrDefault(emptyList())
                 for (app in installed) {
                     val pn = app.packageName.lowercase(java.util.Locale.ROOT)
-                    if (pn == packageName.lowercase(java.util.Locale.ROOT)) continue
+                    if (pn == packageName.lowercase(java.util.Locale.ROOT) || CardPurchaseOverlay.isBlockedLauncherPackage(pn)) continue
                     val label = runCatching { packageManager.getApplicationLabel(app).toString().lowercase(java.util.Locale.ROOT) }.getOrDefault("")
                     if (spec.keywords.any { kw -> val k = kw.lowercase(java.util.Locale.ROOT); pn.contains(k) || label.contains(k) }) {
                         if (launchPkg(app.packageName)) return true
@@ -1353,18 +1408,22 @@ class MainActivity : Activity() {
                     selector = null
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                val pkg = parsed.`package`?.takeIf { it.isNotBlank() }
-                    ?: Regex("(?:^|;)package=([^;]+)").find(raw)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
-                if (!pkg.isNullOrBlank() && launchPkg(pkg)) return
+                val fallbackUrl = parsed.getStringExtra("browser_fallback_url")?.takeIf { it.isNotBlank() }
+                val realPkg = CardPurchaseOverlay.extractRealTargetPackage(raw, fallbackUrl)
+                    ?: parsed.`package`?.takeIf { !CardPurchaseOverlay.isBlockedLauncherPackage(it) }
+                if (!realPkg.isNullOrBlank() && launchPkg(realPkg)) return
                 if (matchedSpec != null && launchWalletSpec(matchedSpec)) return
-                if (runCatching { startActivity(parsed); true }.getOrDefault(false)) return
-                val storePkg = pkg ?: matchedSpec?.primaryPackage
+                if (!CardPurchaseOverlay.isBlockedLauncherPackage(parsed.`package`) &&
+                    !raw.contains("scheme=android-app", ignoreCase = true) &&
+                    runCatching { startActivity(parsed); true }.getOrDefault(false)
+                ) return
+                val storePkg = realPkg ?: matchedSpec?.primaryPackage
                 if (!storePkg.isNullOrBlank() && openStorePage(storePkg)) return
                 Toast.makeText(this, "تطبيق المحفظة غير مثبت على الجهاز", Toast.LENGTH_LONG).show()
                 return
             }
 
-            val isSearchUrl = (host.contains("google.") && path.startsWith("/search")) ||
+            val isSearchUrl = (host.contains("google.") && (path.startsWith("/search") || path.startsWith("/m"))) ||
                 (host == "play.google.com" && path.contains("/store/search"))
             if (isSearchUrl) {
                 if (matchedSpec != null) {
@@ -1375,7 +1434,7 @@ class MainActivity : Activity() {
                 return
             }
 
-            val playId = uri.getQueryParameter("id")?.trim()?.takeIf { it.contains('.') }
+            val playId = uri.getQueryParameter("id")?.trim()?.takeIf { it.contains('.') && !CardPurchaseOverlay.isBlockedLauncherPackage(it) }
             if (!playId.isNullOrBlank()) {
                 if (launchPkg(playId)) return
                 if (matchedSpec != null && launchWalletSpec(matchedSpec)) return
@@ -1440,8 +1499,8 @@ class MainActivity : Activity() {
             try {
                 val connection = (URL("http://$host/").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 2200
-                    readTimeout = 2200
+                    connectTimeout = 3500
+                    readTimeout = 3500
                     instanceFollowRedirects = false
                     useCaches = false
                     setRequestProperty("Cache-Control", "no-cache, no-store")
@@ -1463,7 +1522,11 @@ class MainActivity : Activity() {
         if (networkGuardStarted) return
         networkGuardStarted = true
         networkGuard.scheduleWithFixedDelay({
+            // Never probe or lock the UI while the app is backgrounded (Android Doze/App Standby
+            // restricts background sockets and would falsely lock and stopLoading() the WebView).
+            if (!appInForeground || isFinishing || isDestroyed) return@scheduleWithFixedDelay
             val reachable = isPrivateNetworkReachable()
+            if (!appInForeground || isFinishing || isDestroyed) return@scheduleWithFixedDelay
             if (reachable) {
                 networkFailureCount = 0
                 if (networkAccessBlocked) {
@@ -1495,10 +1558,10 @@ class MainActivity : Activity() {
             } else {
                 networkSuccessCount = 0
                 networkFailureCount++
-                if (networkFailureCount >= 2 && !networkAccessBlocked) {
+                if (networkFailureCount >= 3 && !networkAccessBlocked) {
                     networkAccessBlocked = true
                     mainHandler.post {
-                        if (!isFinishing && !isDestroyed) {
+                        if (!isFinishing && !isDestroyed && appInForeground) {
                             Log.w("AlkamelNet", "Private network lost; locking app and stopping LAN services")
                             stopVoiceRoom()
                             stopLanChat()
@@ -1514,7 +1577,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-        }, 5, 5, java.util.concurrent.TimeUnit.SECONDS)
+        }, 6, 6, java.util.concurrent.TimeUnit.SECONDS)
     }
 
     private fun verifyPrivateNetworkAccess(showLoader: Boolean = !hasLoadedContent, onAllowed: (() -> Unit)? = null) {
@@ -1533,7 +1596,7 @@ class MainActivity : Activity() {
                     networkSuccessCount = 0
                     hideError()
                     onAllowed?.invoke()
-                } else {
+                } else if (!hasLoadedContent) {
                     networkAccessBlocked = true
                     stopService(Intent(this, ChatKeepAliveService::class.java).setAction(ChatKeepAliveService.ACTION_STOP))
                     showError("هذا التطبيق مخصص لمشتركي شبكة الكامل. اتصل بشبكة الكامل ثم أعد المحاولة.")
@@ -1558,7 +1621,10 @@ class MainActivity : Activity() {
             web.isEnabled = true
             // Reattach before every local home load so returning from external
             // lounge/live pages never leaves the JavaScript bridge unavailable.
-            web.addJavascriptInterface(Bridge(), "AndroidBridge")
+            if (!bridgeAttached) {
+                web.addJavascriptInterface(Bridge(), "AndroidBridge")
+                bridgeAttached = true
+            }
             val html = assets.open("home.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
             lastLoadedWebUrl = homeUrl
             web.loadDataWithBaseURL(homeUrl, html, "text/html", "UTF-8", null)
@@ -1567,7 +1633,10 @@ class MainActivity : Activity() {
             Log.e("AlkamelNet", "Embedded home load failed; trying asset URL", e)
             try {
                 localFallbackAttempted = false
-                web.addJavascriptInterface(Bridge(), "AndroidBridge")
+                if (!bridgeAttached) {
+                    web.addJavascriptInterface(Bridge(), "AndroidBridge")
+                    bridgeAttached = true
+                }
                 lastLoadedWebUrl = homeUrl
                 web.loadUrl(homeUrl)
             } catch (second: Exception) {
@@ -2267,13 +2336,14 @@ class MainActivity : Activity() {
             web.onResume()
             web.resumeTimers()
             web.requestFocus()
+            web.invalidate()
             val cur = web.url.orEmpty()
             val isHome = cur == homeUrl || cur.startsWith(homeUrl) || cur.startsWith("data:")
             if (isHome) {
                 web.evaluateJavascript(
-                    "(function(){try{if(typeof window.dismissTransientUi==='function')window.dismissTransientUi();return (typeof window.AndroidBridge==='object'&&typeof window.showPage==='function')?'ok':'reload';}catch(e){return 'reload';}})()"
+                    "(function(){try{if(typeof window.dismissTransientUi==='function')window.dismissTransientUi();return (typeof window.showPage==='function')?'ok':'reload';}catch(e){return 'reload';}})()"
                 ) { res ->
-                    if (res == null || res.contains("reload")) {
+                    if (res != null && res.contains("reload")) {
                         runOnUiThread {
                             if (!isFinishing && !isDestroyed && !hasAnyOverlayVisible()) {
                                 pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
@@ -2574,8 +2644,20 @@ class MainActivity : Activity() {
         }
     }
 
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
+    private fun canGoBackWithinExternalSite(): Boolean {
+        if (!::web.isInitialized || !web.canGoBack()) return false
+        val history = runCatching { web.copyBackForwardList() }.getOrNull() ?: return false
+        val prevIndex = history.currentIndex - 1
+        if (prevIndex < 0) return false
+        val prevUrl = history.getItemAtIndex(prevIndex)?.url.orEmpty()
+        return prevUrl.isNotBlank() &&
+            prevUrl != "about:blank" &&
+            !urlIsLocal(prevUrl) &&
+            !prevUrl.startsWith("data:")
+    }
+
+    private fun handleBackNavigation() {
+        if (isFinishing || isDestroyed) return
         if (::hdPlayerOverlay.isInitialized && hdPlayerOverlay.handleBack()) {
             return
         }
@@ -2586,49 +2668,68 @@ class MainActivity : Activity() {
             return
         }
         if (::errorPanel.isInitialized && errorPanel.visibility == View.VISIBLE) {
-            hideError()
-            pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
-            loadHome()
+            if (!hasLoadedContent) {
+                moveTaskToBack(true)
+            } else {
+                hideError()
+                showLoading(false)
+                restoreMainWebInteraction()
+            }
             return
         }
         if (!::web.isInitialized) {
-            super.onBackPressed()
+            moveTaskToBack(true)
             return
         }
         val currentUrl = web.url.orEmpty()
         val effectiveUrl = currentUrl.ifBlank { lastLoadedWebUrl }
-        val returnPage = when {
-            effectiveUrl.startsWith("http://30.30.30.30:8080/tv/") ||
-                effectiveUrl.startsWith("http://30.10.10.10:88/") ||
-                effectiveUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
-            effectiveUrl.startsWith("http://30.30.30.30:8096/") ||
-                effectiveUrl.startsWith("http://30.10.10.10/") -> "rest"
-            isLiveCompetitionPage(effectiveUrl) -> "home"
-            effectiveUrl.isNotBlank() && !urlIsLocal(effectiveUrl) && !effectiveUrl.startsWith("data:") ->
-                currentPageId.takeIf { VALID_PAGE_ID_REGEX.matches(it) } ?: "home"
-            else -> null
-        }
-        if (returnPage != null) {
+        val isExternalPage = effectiveUrl.isNotBlank() &&
+            effectiveUrl != "about:blank" &&
+            !urlIsLocal(effectiveUrl) &&
+            !effectiveUrl.startsWith("data:")
+
+        if (isExternalPage) {
+            if (canGoBackWithinExternalSite()) {
+                web.goBack()
+                return
+            }
+            val returnPage = when {
+                effectiveUrl.startsWith("http://30.30.30.30:8080/tv/") ||
+                    effectiveUrl.startsWith("http://30.10.10.10:88/") ||
+                    effectiveUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
+                effectiveUrl.startsWith("http://30.30.30.30:8096/") ||
+                    effectiveUrl.startsWith("http://30.10.10.10/") -> "rest"
+                isLiveCompetitionPage(effectiveUrl) -> "home"
+                else -> currentPageId.takeIf { VALID_PAGE_ID_REGEX.matches(it) } ?: "home"
+            }
             pendingPageAfterHome = returnPage
             loadHome()
             return
         }
 
-        // Always delegate portal navigation to the page-level back handler.
-        // This keeps support sub-pages inside the support menu even when the
-        // WebView is serving the bundled page through its data/local fallback URL.
+        // Delegate portal back navigation to the page-level history handler.
+        // Never require AndroidBridge just to step back in JS, and when already at Home
+        // cleanly move the task to the background while preserving full state.
         web.evaluateJavascript(
-            "(function(){try{if(typeof window.AndroidBridge!=='object'||typeof window.appBack!=='function')return 'reload';window.appBack();return 'handled';}catch(e){return 'reload';}})()"
+            "(function(){try{if(typeof window.appBack!=='function')return 'reload';var r=window.appBack();return r||'handled';}catch(e){return 'reload';}})()"
         ) { result ->
-            if (result == null || result.contains("reload")) {
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val clean = result.orEmpty()
+                when {
+                    clean.contains("at_home") -> moveTaskToBack(true)
+                    result == null || clean.contains("reload") -> {
                         pendingPageAfterHome = "home"
                         loadHome()
                     }
                 }
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        handleBackNavigation()
     }
 
     override fun onStop() {
@@ -2641,31 +2742,40 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         appInForeground = true
+        networkFailureCount = 0
         val pausedFor = if (backgroundedAtMs > 0L) System.currentTimeMillis() - backgroundedAtMs else 0L
-        val shouldReturnHome = (wasStoppedInBackground || pausedFor >= 1500L) && !suppressNextBackgroundReset
+        val resumedAfterPause = wasStoppedInBackground || pausedFor >= 2000L
         wasStoppedInBackground = false
         suppressNextBackgroundReset = false
         backgroundedAtMs = 0L
+
+        // Preserve the user's exact active screen, section, external page, or overlay on return.
         if (::web.isInitialized) {
             web.onResume()
             web.resumeTimers()
+            web.visibility = View.VISIBLE
+            web.isEnabled = true
+            web.invalidate()
             if (hasLoadedContent) {
                 showLoading(false)
             }
-            val current = web.url.orEmpty()
-            if (shouldReturnHome) {
-                Log.i("AlkamelNet", "Returning to Home screen and refreshing after background (${pausedFor}ms)")
-                closeAllOverlays(notifyClosed = false)
-                currentPageId = "home"
-                pendingPageAfterHome = null
-                verifyPrivateNetworkAccess(showLoader = false) {
-                    if (isExternalServiceUrl(current) || isLiveCompetitionPage(current) || (!current.startsWith(homeUrl) && !current.startsWith("data:"))) {
+            if (!networkAccessBlocked) {
+                hideError()
+            } else {
+                verifyPrivateNetworkAccess(showLoader = !hasLoadedContent) {
+                    if (!hasLoadedContent) {
+                        pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
                         loadHome()
-                    } else {
-                        recoverHomeAfterResume()
                     }
                 }
-                // The hidden portal WebView can also keep stale sockets/cookies after resume.
+            }
+            val current = web.url.orEmpty()
+            val isHomeDoc = current.startsWith(homeUrl) || current.startsWith("data:")
+            if (resumedAfterPause && !hasAnyOverlayVisible() && isHomeDoc && !networkAccessBlocked) {
+                recoverHomeAfterResume()
+            }
+            if (resumedAfterPause) {
+                // Reconnect the hidden portal command WebView silently without disrupting the active screen.
                 commandWeb?.let { hidden ->
                     commandPageReady = false
                     commandAttemptInProgress = false
@@ -2676,8 +2786,6 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-            } else if (!hasAnyOverlayVisible() && !networkAccessBlocked) {
-                hideError()
             }
         }
         commandWeb?.onResume()
@@ -2691,8 +2799,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Verify that the home page JavaScript and click-navigation functions are alive
-     * after returning from background, show the Home screen, and refresh subscriber data.
+     * Verify that the home page JavaScript and bridge remain responsive after returning
+     * from background WITHOUT resetting or switching away from the user's active section.
      */
     private fun recoverHomeAfterResume() {
         val token = ++resumeRecoveryToken
@@ -2704,25 +2812,25 @@ class MainActivity : Activity() {
             callbackReceived = true
             if (result?.contains("ok") == true) {
                 showLoading(false)
-                hideError()
+                if (!networkAccessBlocked) hideError()
                 web.evaluateJavascript(
-                    "if(typeof showPage==='function')showPage('home');if(typeof refreshStatus==='function')refreshStatus();window.dispatchEvent(new Event('focus'));if(typeof window.appOnResume==='function')window.appOnResume();",
+                    "window.dispatchEvent(new Event('focus'));if(typeof window.appOnResume==='function')window.appOnResume();",
                     null
                 )
-                Log.i("AlkamelNet", "Home WebView passed resume health check and refreshed Home")
+                Log.i("AlkamelNet", "Home WebView passed resume health check (preserving active section: $currentPageId)")
             } else {
-                Log.w("AlkamelNet", "Home WebView failed resume health check ($result); reloading Home")
-                pendingPageAfterHome = null
-                currentPageId = "home"
+                Log.w("AlkamelNet", "Home WebView failed resume health check ($result); restoring active section: $currentPageId")
+                pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
+                bridgeAttached = false
                 loadHome()
             }
         }
         mainHandler.postDelayed({
             if (token == resumeRecoveryToken && !callbackReceived) {
-                if (!isFinishing && !isDestroyed) {
-                    Log.e("AlkamelNet", "Home WebView did not answer resume health check; reloading Home")
-                    pendingPageAfterHome = null
-                    currentPageId = "home"
+                if (!isFinishing && !isDestroyed && appInForeground && !hasAnyOverlayVisible()) {
+                    Log.e("AlkamelNet", "Home WebView did not answer resume health check; restoring active section: $currentPageId")
+                    pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
+                    bridgeAttached = false
                     loadHome()
                 }
             }
@@ -2778,6 +2886,12 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         mainHandler.removeCallbacks(hideBannerRunnable)
         mainHandler.removeCallbacks(loadingSafetyRunnable)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback?.let {
+                runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            }
+            backInvokedCallback = null
+        }
         if (smsSentReceiverRegistered) {
             runCatching { unregisterReceiver(smsSentReceiver) }
             smsSentReceiverRegistered = false
@@ -2799,6 +2913,7 @@ class MainActivity : Activity() {
         if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.destroy()
         if (::web.isInitialized) {
             web.removeJavascriptInterface("AndroidBridge")
+            bridgeAttached = false
             web.stopLoading()
             web.loadUrl("about:blank")
             web.destroy()

@@ -58,8 +58,8 @@ class ChatKeepAliveService : Service() {
                 val connection = try {
                     (URL("http://$host/").openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
-                        connectTimeout = 2200
-                        readTimeout = 2200
+                        connectTimeout = 4000
+                        readTimeout = 4000
                         instanceFollowRedirects = false
                         useCaches = false
                         setRequestProperty("Cache-Control", "no-cache, no-store")
@@ -82,13 +82,13 @@ class ChatKeepAliveService : Service() {
                 networkFailureCount = 0
             } else {
                 networkFailureCount++
-                if (networkFailureCount >= 2) {
+                if (networkFailureCount >= 4) {
                     Log.w("AlkamelNet-Service", "Private network lost; stopping background service")
                     stopForegroundCompat()
                     stopSelf()
                 }
             }
-        }, 5, 5, TimeUnit.SECONDS)
+        }, 15, 15, TimeUnit.SECONDS)
     }
 
     private fun startAdsUpdateMonitor() {

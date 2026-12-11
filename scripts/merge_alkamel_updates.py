@@ -16,6 +16,7 @@ def copy_support_files(src_main: pathlib.Path, dst_main: pathlib.Path) -> None:
         "java/com/alkamel/network/CompetitionOverlay.kt",
         "java/com/alkamel/network/DirectDownloadHelper.kt",
         "java/com/alkamel/network/ContestSmsHelper.kt",
+        "java/com/alkamel/network/ChatKeepAliveService.kt",
         "res/xml/network_security_config.xml",
         "res/xml/file_paths.xml",
     ]
@@ -100,11 +101,17 @@ def patch_manifest(manifest_path: pathlib.Path) -> None:
         pkg_lines = "".join(f'        <package android:name="{p}" />\n' for p in missing_pkgs)
         text = text.replace("</queries>", pkg_lines + "    </queries>", 1)
 
-    # 3. Network security config on <application>
+    # 3. Network security config and predictive back opt-in on <application>
     if "android:networkSecurityConfig=" not in text:
         text = text.replace(
             'android:usesCleartextTraffic="true">',
-            'android:networkSecurityConfig="@xml/network_security_config"\n        android:usesCleartextTraffic="true">',
+            'android:networkSecurityConfig="@xml/network_security_config"\n        android:enableOnBackInvokedCallback="true"\n        android:usesCleartextTraffic="true">',
+            1,
+        )
+    elif "android:enableOnBackInvokedCallback=" not in text:
+        text = text.replace(
+            'android:usesCleartextTraffic="true">',
+            'android:enableOnBackInvokedCallback="true"\n        android:usesCleartextTraffic="true">',
             1,
         )
 
@@ -126,12 +133,18 @@ def patch_manifest(manifest_path: pathlib.Path) -> None:
             raise SystemExit("Missing </application> tag in AndroidManifest.xml")
         text = text.replace("</application>", provider, 1)
 
-    # 5. Prevent Activity recreation on theme, layout, density, font, or resize changes
+    # 5. Prevent Activity recreation on theme, layout, density, font, or resize changes + singleTop
     text = text.replace(
         'android:configChanges="orientation|screenSize|keyboardHidden"',
         'android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density|fontScale|layoutDirection"',
         1,
     )
+    if 'android:launchMode="singleTop"' not in text:
+        text = text.replace(
+            'android:name=".MainActivity"',
+            'android:name=".MainActivity"\n            android:launchMode="singleTop"',
+            1,
+        )
 
     manifest_path.write_text(text, encoding="utf-8")
 
@@ -207,7 +220,9 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
     fields_block = '''    @Volatile private var currentPageId: String = "home"
     @Volatile private var lastLoadedWebUrl: String = ""
     @Volatile private var hasLoadedContent: Boolean = false
+    @Volatile private var bridgeAttached: Boolean = false
     @Volatile private var bridgeRecoveryAttempted: Boolean = false
+    private var backInvokedCallback: android.window.OnBackInvokedCallback? = null
     @Volatile private var wasStoppedInBackground: Boolean = false
     @Volatile private var suppressNextBackgroundReset: Boolean = false
     private val loadingSafetyRunnable = Runnable {
@@ -293,7 +308,13 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         "onCreate launcher task guard",
     )
 
-    # 2. DownloadListener + third-party cookies on primary WebView
+    # 2. Remove explicit offscreen LAYER_TYPE_HARDWARE + add DownloadListener + third-party cookies on primary WebView
+    if "setLayerType(View.LAYER_TYPE_HARDWARE, null)" in text:
+        text = text.replace(
+            "setLayerType(View.LAYER_TYPE_HARDWARE, null)",
+            "// Rely on window hardware acceleration to avoid WebView touch/repaint stalls after resume",
+            1,
+        )
     text = replace_once(
         text,
         '            addJavascriptInterface(Bridge(), "AndroidBridge")',
@@ -301,7 +322,8 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '            setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->\n'
         '                handleWebDownload(url, userAgent, contentDisposition, mimetype, this.url)\n'
         '            }\n'
-        '            addJavascriptInterface(Bridge(), "AndroidBridge")',
+        '            addJavascriptInterface(Bridge(), "AndroidBridge")\n'
+        '            bridgeAttached = true',
         "primary WebView DownloadListener",
     )
 
@@ -392,9 +414,15 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                     // bridge attached for that embedded home document; remote service pages
                     // still have the bridge removed.
                     if (urlIsLocal(url) || url?.startsWith("data:") == true) {
-                        view?.addJavascriptInterface(Bridge(), "AndroidBridge")
+                        if (!bridgeAttached) {
+                            view?.addJavascriptInterface(Bridge(), "AndroidBridge")
+                            bridgeAttached = true
+                        }
                     } else if (!url.isNullOrBlank() && url != "about:blank") {
-                        view?.removeJavascriptInterface("AndroidBridge")
+                        if (bridgeAttached) {
+                            view?.removeJavascriptInterface("AndroidBridge")
+                            bridgeAttached = false
+                        }
                     }
                     // Avoid flashing the full-screen loader for quick local or LAN page transitions.
                     if (urlIsLocal(url) || url?.startsWith("data:") == true || url?.startsWith("http://30.") == true || url?.startsWith("http://10.") == true) {
@@ -569,28 +597,83 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '        errorPanel.visibility = View.GONE\n'
         '        downloadBanner.visibility = View.GONE\n'
         '        setContentView(root)\n'
+        '        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {\n'
+        '            val callback = android.window.OnBackInvokedCallback {\n'
+        '                handleBackNavigation()\n'
+        '            }\n'
+        '            backInvokedCallback = callback\n'
+        '            onBackInvokedDispatcher.registerOnBackInvokedCallback(\n'
+        '                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,\n'
+        '                callback\n'
+        '            )\n'
+        '        }\n'
         '        registerSmsSentReceiver()',
         "onCreate overlay attachment",
     )
 
-    # 4b. Always reopen the Home screen cleanly on launch/recreation
+    # 4b. Preserve active screen, section, external page, or overlay across recreation + onNewIntent
     oncreate_tail_old = '''        // Never restore a WebView history snapshot after Activity/process recreation.
         // Such snapshots can point to expired LAN service sessions and leave the UI
         // visible but unresponsive. Always rebuild the bundled home document instead.
         verifyPrivateNetworkAccess { loadHome() }
     }'''
-    oncreate_tail_new = '''        // Always reopen the Home screen cleanly and refresh data on recreation or launch.
+    oncreate_tail_new = '''        // Preserve active screen, section, external page, or overlay across recreation.
         if (savedInstanceState != null) {
-            currentPageId = "home"
-            pendingPageAfterHome = null
-            verifyPrivateNetworkAccess(showLoader = false) { loadHome() }
+            val savedPage = savedInstanceState.getString(STATE_ACTIVE_PAGE)
+                ?.takeIf { VALID_PAGE_ID_REGEX.matches(it) } ?: "home"
+            val savedUrl = savedInstanceState.getString(STATE_ACTIVE_URL).orEmpty()
+            val savedCardOpen = savedInstanceState.getBoolean(STATE_CARD_OPEN, false)
+            val savedCardUrl = savedInstanceState.getString(STATE_CARD_URL).orEmpty()
+            val savedHdOpen = savedInstanceState.getBoolean(STATE_HD_OPEN, false)
+            val savedHdVolume = savedInstanceState.getInt(STATE_HD_VOLUME, 100)
+            val savedCompetitionOpen = savedInstanceState.getBoolean(STATE_COMPETITION_OPEN, false)
+            val savedCompetitionUrl = savedInstanceState.getString(STATE_COMPETITION_URL).orEmpty()
+            val savedCompetitionDraft = savedInstanceState.getString(STATE_COMPETITION_DRAFT)
+
+            currentPageId = savedPage
+            pendingPageAfterHome = savedPage.takeIf { it != "home" }
+
+            verifyPrivateNetworkAccess(showLoader = false) {
+                if (savedUrl.isNotBlank() && isExternalServiceUrl(savedUrl)) {
+                    lastLoadedWebUrl = savedUrl
+                    web.loadUrl(savedUrl)
+                } else {
+                    loadHome()
+                }
+                when {
+                    savedHdOpen -> hdPlayerOverlay.open(HdPlayerOverlay.HD_STREAM_URL, savedHdVolume)
+                    savedCompetitionOpen -> competitionOverlay.open(
+                        savedCompetitionUrl.ifBlank { CompetitionOverlay.COMPETITION_URL },
+                        savedCompetitionDraft
+                    )
+                    savedCardOpen -> cardPurchaseOverlay.open(
+                        savedCardUrl.ifBlank { CardPurchaseOverlay.CARD_PURCHASE_URL }
+                    )
+                }
+            }
         } else {
             verifyPrivateNetworkAccess(showLoader = true) { loadHome() }
         }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) setIntent(intent)
     }'''
     text = replace_once(text, oncreate_tail_old, oncreate_tail_new, "onCreate state restoration")
 
-    # 4c. Network guard reconnection, verifyPrivateNetworkAccess, loadHome, showLoading timeout, and wifiScanPermissionRequest fix
+    # 4c. Foreground-only network guard, higher probe timeouts, verifyPrivateNetworkAccess, loadHome, showLoading timeout
+    text = text.replace("connectTimeout = 1800", "connectTimeout = 3500", 1)
+    text = text.replace("readTimeout = 1800", "readTimeout = 3500", 1)
+    text = replace_once(
+        text,
+        '        networkGuard.scheduleWithFixedDelay({\n            val reachable = isPrivateNetworkReachable()',
+        '        networkGuard.scheduleWithFixedDelay({\n'
+        '            if (!appInForeground || isFinishing || isDestroyed) return@scheduleWithFixedDelay\n'
+        '            val reachable = isPrivateNetworkReachable()\n'
+        '            if (!appInForeground || isFinishing || isDestroyed) return@scheduleWithFixedDelay',
+        "networkGuard foreground check",
+    )
     network_block_old = '''                        mainHandler.post {
                             if (!isFinishing && !isDestroyed) {
                                 hideError()
@@ -623,9 +706,32 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
     text = replace_once(text, network_block_old, network_block_new, "networkGuard reconnect")
     text = replace_once(
         text,
-        '                            stopVoiceRoom()\n                            stopLanChat()\n                            commandWeb?.stopLoading()',
-        '                            stopVoiceRoom()\n                            stopLanChat()\n                            if (::hdPlayerOverlay.isInitialized && hdPlayerOverlay.isVisible()) {\n                                hdPlayerOverlay.onPause()\n                            }\n                            commandWeb?.stopLoading()',
-        "networkGuard pause HD on disconnect",
+        '                if (networkFailureCount >= 2 && !networkAccessBlocked) {\n'
+        '                    networkAccessBlocked = true\n'
+        '                    mainHandler.post {\n'
+        '                        if (!isFinishing && !isDestroyed) {\n'
+        '                            Log.w("AlkamelNet", "Private network lost; locking app and stopping LAN services")\n'
+        '                            stopVoiceRoom()\n'
+        '                            stopLanChat()\n'
+        '                            commandWeb?.stopLoading()',
+        '                if (networkFailureCount >= 3 && !networkAccessBlocked) {\n'
+        '                    networkAccessBlocked = true\n'
+        '                    mainHandler.post {\n'
+        '                        if (!isFinishing && !isDestroyed && appInForeground) {\n'
+        '                            Log.w("AlkamelNet", "Private network lost; locking app and stopping LAN services")\n'
+        '                            stopVoiceRoom()\n'
+        '                            stopLanChat()\n'
+        '                            if (::hdPlayerOverlay.isInitialized && hdPlayerOverlay.isVisible()) {\n'
+        '                                hdPlayerOverlay.onPause()\n'
+        '                            }\n'
+        '                            commandWeb?.stopLoading()',
+        "networkGuard threshold and foreground lock",
+    )
+    text = replace_once(
+        text,
+        '        }, 5, 5, java.util.concurrent.TimeUnit.SECONDS)',
+        '        }, 6, 6, java.util.concurrent.TimeUnit.SECONDS)',
+        "networkGuard interval",
     )
 
     verify_load_old = '''    private fun verifyPrivateNetworkAccess(onAllowed: (() -> Unit)? = null) {
@@ -718,7 +824,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                     networkSuccessCount = 0
                     hideError()
                     onAllowed?.invoke()
-                } else {
+                } else if (!hasLoadedContent) {
                     networkAccessBlocked = true
                     stopService(Intent(this, ChatKeepAliveService::class.java).setAction(ChatKeepAliveService.ACTION_STOP))
                     showError("هذا التطبيق مخصص لمشتركي شبكة الكامل. اتصل بشبكة الكامل ثم أعد المحاولة.")
@@ -743,7 +849,10 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             web.isEnabled = true
             // Reattach before every local home load so returning from external
             // lounge/live pages never leaves the JavaScript bridge unavailable.
-            web.addJavascriptInterface(Bridge(), "AndroidBridge")
+            if (!bridgeAttached) {
+                web.addJavascriptInterface(Bridge(), "AndroidBridge")
+                bridgeAttached = true
+            }
             val html = assets.open("home.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
             lastLoadedWebUrl = homeUrl
             web.loadDataWithBaseURL(homeUrl, html, "text/html", "UTF-8", null)
@@ -752,7 +861,10 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             Log.e("AlkamelNet", "Embedded home load failed; trying asset URL", e)
             try {
                 localFallbackAttempted = false
-                web.addJavascriptInterface(Bridge(), "AndroidBridge")
+                if (!bridgeAttached) {
+                    web.addJavascriptInterface(Bridge(), "AndroidBridge")
+                    bridgeAttached = true
+                }
                 lastLoadedWebUrl = homeUrl
                 web.loadUrl(homeUrl)
             } catch (second: Exception) {
@@ -1008,13 +1120,14 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             web.onResume()
             web.resumeTimers()
             web.requestFocus()
+            web.invalidate()
             val cur = web.url.orEmpty()
             val isHome = cur == homeUrl || cur.startsWith(homeUrl) || cur.startsWith("data:")
             if (isHome) {
                 web.evaluateJavascript(
-                    "(function(){try{if(typeof window.dismissTransientUi==='function')window.dismissTransientUi();return (typeof window.AndroidBridge==='object'&&typeof window.showPage==='function')?'ok':'reload';}catch(e){return 'reload';}})()"
+                    "(function(){try{if(typeof window.dismissTransientUi==='function')window.dismissTransientUi();return (typeof window.showPage==='function')?'ok':'reload';}catch(e){return 'reload';}})()"
                 ) { res ->
-                    if (res == null || res.contains("reload")) {
+                    if (res != null && res.contains("reload")) {
                         runOnUiThread {
                             if (!isFinishing && !isDestroyed && !hasAnyOverlayVisible()) {
                                 pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
@@ -1314,8 +1427,20 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         }
     }
 
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
+    private fun canGoBackWithinExternalSite(): Boolean {
+        if (!::web.isInitialized || !web.canGoBack()) return false
+        val history = runCatching { web.copyBackForwardList() }.getOrNull() ?: return false
+        val prevIndex = history.currentIndex - 1
+        if (prevIndex < 0) return false
+        val prevUrl = history.getItemAtIndex(prevIndex)?.url.orEmpty()
+        return prevUrl.isNotBlank() &&
+            prevUrl != "about:blank" &&
+            !urlIsLocal(prevUrl) &&
+            !prevUrl.startsWith("data:")
+    }
+
+    private fun handleBackNavigation() {
+        if (isFinishing || isDestroyed) return
         if (::hdPlayerOverlay.isInitialized && hdPlayerOverlay.handleBack()) {
             return
         }
@@ -1326,48 +1451,67 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             return
         }
         if (::errorPanel.isInitialized && errorPanel.visibility == View.VISIBLE) {
-            hideError()
-            pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
-            loadHome()
+            if (!hasLoadedContent) {
+                moveTaskToBack(true)
+            } else {
+                hideError()
+                showLoading(false)
+                restoreMainWebInteraction()
+            }
             return
         }
         if (!::web.isInitialized) {
-            super.onBackPressed()
+            moveTaskToBack(true)
             return
         }
         val currentUrl = web.url.orEmpty()
         val effectiveUrl = currentUrl.ifBlank { lastLoadedWebUrl }
-        val returnPage = when {
-            effectiveUrl.startsWith("http://30.30.30.30:8080/tv/") ||
-                effectiveUrl.startsWith("http://30.10.10.10:88/") ||
-                effectiveUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
-            effectiveUrl.startsWith("http://30.30.30.30:8096/") ||
-                effectiveUrl.startsWith("http://30.10.10.10/") -> "rest"
-            effectiveUrl.isNotBlank() && !urlIsLocal(effectiveUrl) && !effectiveUrl.startsWith("data:") ->
-                currentPageId.takeIf { VALID_PAGE_ID_REGEX.matches(it) } ?: "home"
-            else -> null
-        }
-        if (returnPage != null) {
+        val isExternalPage = effectiveUrl.isNotBlank() &&
+            effectiveUrl != "about:blank" &&
+            !urlIsLocal(effectiveUrl) &&
+            !effectiveUrl.startsWith("data:")
+
+        if (isExternalPage) {
+            if (canGoBackWithinExternalSite()) {
+                web.goBack()
+                return
+            }
+            val returnPage = when {
+                effectiveUrl.startsWith("http://30.30.30.30:8080/tv/") ||
+                    effectiveUrl.startsWith("http://30.10.10.10:88/") ||
+                    effectiveUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
+                effectiveUrl.startsWith("http://30.30.30.30:8096/") ||
+                    effectiveUrl.startsWith("http://30.10.10.10/") -> "rest"
+                else -> currentPageId.takeIf { VALID_PAGE_ID_REGEX.matches(it) } ?: "home"
+            }
             pendingPageAfterHome = returnPage
             loadHome()
             return
         }
 
-        // Always delegate portal navigation to the page-level back handler.
-        // This keeps support sub-pages inside the support menu even when the
-        // WebView is serving the bundled page through its data/local fallback URL.
+        // Delegate portal back navigation to the page-level history handler.
+        // Never require AndroidBridge just to step back in JS, and when already at Home
+        // cleanly move the task to the background while preserving full state.
         web.evaluateJavascript(
-            "(function(){try{if(typeof window.AndroidBridge!=='object'||typeof window.appBack!=='function')return 'reload';window.appBack();return 'handled';}catch(e){return 'reload';}})()"
+            "(function(){try{if(typeof window.appBack!=='function')return 'reload';var r=window.appBack();return r||'handled';}catch(e){return 'reload';}})()"
         ) { result ->
-            if (result == null || result.contains("reload")) {
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val clean = result.orEmpty()
+                when {
+                    clean.contains("at_home") -> moveTaskToBack(true)
+                    result == null || clean.contains("reload") -> {
                         pendingPageAfterHome = "home"
                         loadHome()
                     }
                 }
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        handleBackNavigation()
     }'''
     onback_old = '''    @Suppress("DEPRECATION")
     override fun onBackPressed() {
@@ -1516,31 +1660,40 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
     override fun onResume() {
         super.onResume()
         appInForeground = true
+        networkFailureCount = 0
         val pausedFor = if (backgroundedAtMs > 0L) System.currentTimeMillis() - backgroundedAtMs else 0L
-        val shouldReturnHome = (wasStoppedInBackground || pausedFor >= 1500L) && !suppressNextBackgroundReset
+        val resumedAfterPause = wasStoppedInBackground || pausedFor >= 2000L
         wasStoppedInBackground = false
         suppressNextBackgroundReset = false
         backgroundedAtMs = 0L
+
+        // Preserve the user's exact active screen, section, external page, or overlay on return.
         if (::web.isInitialized) {
             web.onResume()
             web.resumeTimers()
+            web.visibility = View.VISIBLE
+            web.isEnabled = true
+            web.invalidate()
             if (hasLoadedContent) {
                 showLoading(false)
             }
-            val current = web.url.orEmpty()
-            if (shouldReturnHome) {
-                Log.i("AlkamelNet", "Returning to Home screen and refreshing after background (${pausedFor}ms)")
-                closeAllOverlays(notifyClosed = false)
-                currentPageId = "home"
-                pendingPageAfterHome = null
-                verifyPrivateNetworkAccess(showLoader = false) {
-                    if (isExternalServiceUrl(current) || (!current.startsWith(homeUrl) && !current.startsWith("data:"))) {
+            if (!networkAccessBlocked) {
+                hideError()
+            } else {
+                verifyPrivateNetworkAccess(showLoader = !hasLoadedContent) {
+                    if (!hasLoadedContent) {
+                        pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
                         loadHome()
-                    } else {
-                        recoverHomeAfterResume()
                     }
                 }
-                // The hidden portal WebView can also keep stale sockets/cookies after resume.
+            }
+            val current = web.url.orEmpty()
+            val isHomeDoc = current.startsWith(homeUrl) || current.startsWith("data:")
+            if (resumedAfterPause && !hasAnyOverlayVisible() && isHomeDoc && !networkAccessBlocked) {
+                recoverHomeAfterResume()
+            }
+            if (resumedAfterPause) {
+                // Reconnect the hidden portal command WebView silently without disrupting the active screen.
                 commandWeb?.let { hidden ->
                     commandPageReady = false
                     commandAttemptInProgress = false
@@ -1551,8 +1704,6 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                         }
                     }
                 }
-            } else if (!hasAnyOverlayVisible() && !networkAccessBlocked) {
-                hideError()
             }
         }
         commandWeb?.onResume()
@@ -1566,8 +1717,8 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
     }
 
     /**
-     * Verify that the home page JavaScript and click-navigation functions are alive
-     * after returning from background, show the Home screen, and refresh subscriber data.
+     * Verify that the home page JavaScript and bridge remain responsive after returning
+     * from background WITHOUT resetting or switching away from the user's active section.
      */
     private fun recoverHomeAfterResume() {
         val token = ++resumeRecoveryToken
@@ -1579,25 +1730,25 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             callbackReceived = true
             if (result?.contains("ok") == true) {
                 showLoading(false)
-                hideError()
+                if (!networkAccessBlocked) hideError()
                 web.evaluateJavascript(
-                    "if(typeof showPage==='function')showPage('home');if(typeof refreshStatus==='function')refreshStatus();window.dispatchEvent(new Event('focus'));if(typeof window.appOnResume==='function')window.appOnResume();",
+                    "window.dispatchEvent(new Event('focus'));if(typeof window.appOnResume==='function')window.appOnResume();",
                     null
                 )
-                Log.i("AlkamelNet", "Home WebView passed resume health check and refreshed Home")
+                Log.i("AlkamelNet", "Home WebView passed resume health check (preserving active section: $currentPageId)")
             } else {
-                Log.w("AlkamelNet", "Home WebView failed resume health check ($result); reloading Home")
-                pendingPageAfterHome = null
-                currentPageId = "home"
+                Log.w("AlkamelNet", "Home WebView failed resume health check ($result); restoring active section: $currentPageId")
+                pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
+                bridgeAttached = false
                 loadHome()
             }
         }
         mainHandler.postDelayed({
             if (token == resumeRecoveryToken && !callbackReceived) {
-                if (!isFinishing && !isDestroyed) {
-                    Log.e("AlkamelNet", "Home WebView did not answer resume health check; reloading Home")
-                    pendingPageAfterHome = null
-                    currentPageId = "home"
+                if (!isFinishing && !isDestroyed && appInForeground && !hasAnyOverlayVisible()) {
+                    Log.e("AlkamelNet", "Home WebView did not answer resume health check; restoring active section: $currentPageId")
+                    pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
+                    bridgeAttached = false
                     loadHome()
                 }
             }
@@ -1657,6 +1808,12 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '    override fun onDestroy() {\n'
         '        mainHandler.removeCallbacks(hideBannerRunnable)\n'
         '        mainHandler.removeCallbacks(loadingSafetyRunnable)\n'
+        '        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {\n'
+        '            backInvokedCallback?.let {\n'
+        '                runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }\n'
+        '            }\n'
+        '            backInvokedCallback = null\n'
+        '        }\n'
         '        if (smsSentReceiverRegistered) {\n'
         '            runCatching { unregisterReceiver(smsSentReceiver) }\n'
         '            smsSentReceiverRegistered = false\n'
@@ -1676,7 +1833,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '        if (::hdPlayerOverlay.isInitialized) hdPlayerOverlay.destroy()\n'
         '        if (::competitionOverlay.isInitialized) competitionOverlay.destroy()\n'
         '        if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.destroy()\n'
-        '        if (::web.isInitialized) {\n            web.removeJavascriptInterface("AndroidBridge")',
+        '        if (::web.isInitialized) {\n            web.removeJavascriptInterface("AndroidBridge")\n            bridgeAttached = false',
         "onDestroy overlays",
     )
 
