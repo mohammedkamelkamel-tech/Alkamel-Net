@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>شبكة الكامل للبث المباشر - ALKAMEL IPTV NETWORK</title>
+<script src="https://cdn.jsdelivr.net/npm/flv.js@latest/dist/flv.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@latest/dist/hls.min.js"></script>
+<script src="matches.js"></script>
+<style>
+:root{
+  --bg-top:#074727;
+  --bg-mid:#05331c;
+  --bg-bot:#021c0f;
+  --card-bg:rgba(6,58,32,.90);
+  --border:rgba(255,255,255,.32);
+  --gold:#facc15;
+  --green:#4ade80;
+  --red:#ef4444;
+}
+
+*{
+  box-sizing:border-box;
+}
+
+body{
+  margin:0;
+  padding:8px 8px 22px;
+  font-family:'Tahoma',Arial,sans-serif;
+  background:
+    repeating-linear-gradient(
+      0deg,
+      rgba(74,222,128,.13) 0px,
+      rgba(74,222,128,.13) 32px,
+      rgba(21,128,61,.16) 32px,
+      rgba(21,128,61,.16) 64px
+    ),
+    linear-gradient(180deg,var(--bg-top),var(--bg-mid),var(--bg-bot));
+  color:#fff;
+  min-height:100vh;
+  overflow-x:hidden;
+}
+
+/* أرضية الملعب الرئيسية مع خط المنتصف والدائرة المركزية */
+.app-wrap{
+  position:relative;
+  max-width:460px;
+  margin:0 auto;
+  padding:10px;
+  border-radius:20px;
+  border:2px solid rgba(255,255,255,.55);
+  background:rgba(5,44,25,.82);
+  overflow:hidden;
+}
+
+.app-wrap::before{
+  content:'';
+  position:absolute;
+  top:50%;
+  left:10px;
+  right:10px;
+  height:2px;
+  background:rgba(255,255,255,.22);
+  transform:translateY(-50%);
+  pointer-events:none;
+}
+
+.app-wrap::after{
+  content:'';
+  position:absolute;
+  top:50%;
+  left:50%;
+  width:110px;
+  height:110px;
+  border-radius:50%;
+  border:2px solid rgba(255,255,255,.22);
+  transform:translate(-50%,-50%);
+  pointer-events:none;
+}
+
+.app-wrap > *{
+  position:relative;
+  z-index:1;
+}
+
+/* رأس الصفحة */
+.brand-card{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:10px 12px;
+  border-radius:14px;
+  background:#084b2b;
+  border:1.5px solid rgba(255,255,255,.35);
+}
+
+.brand-info{
+  text-align:right;
+  flex:1;
+  min-width:0;
+}
+
+.brand-en{
+  font-size:9px;
+  letter-spacing:2px;
+  color:#86efac;
+  font-weight:700;
+}
+
+.brand-ar{
+  font-size:17px;
+  font-weight:900;
+  line-height:1.25;
+  margin:2px 0;
+  color:#fde047;
+}
+
+.brand-sub{
+  font-size:10px;
+  color:#dcfce7;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+
+.tv-badge{
+  width:42px;
+  height:42px;
+  border-radius:12px;
+  background:#15803d;
+  border:1.5px solid #fde047;
+  display:grid;
+  place-items:center;
+  font-size:20px;
+  flex-shrink:0;
+}
+
+/* شريط FHD */
+.tournament-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin:8px auto;
+  padding:8px 12px;
+  border-radius:12px;
+  text-decoration:none;
+  cursor:pointer;
+  color:#fff;
+  background:#0a5a34;
+  border:1.5px solid #facc15;
+}
+
+.fhd-tag{
+  flex-shrink:0;
+  padding:2px 8px;
+  border-radius:999px;
+  font-size:10px;
+  font-weight:900;
+  color:#052e16;
+  background:#facc15;
+}
+
+.fhd-label{
+  flex:1;
+  text-align:center;
+  font-size:13px;
+  font-weight:900;
+  color:#fff;
+}
+
+.fhd-arrow{
+  flex-shrink:0;
+  font-size:12px;
+  font-weight:900;
+  color:#fde047;
+}
+
+/* منطقة الجزاء / صندوق المشغل */
+.player-card{
+  position:relative;
+  background:var(--card-bg);
+  border:1.5px solid rgba(255,255,255,.42);
+  border-radius:14px;
+  padding:8px;
+}
+
+.video-shell{
+  position:relative;
+  border-radius:10px;
+  overflow:hidden;
+  background:#000;
+  border:2px solid rgba(255,255,255,.55);
+}
+
+video{
+  width:100%;
+  aspect-ratio:16/9;
+  object-fit:contain;
+  display:block;
+  background:#000;
+}
+
+.player-alert{
+  display:none;
+  margin-top:6px;
+  padding:7px 9px;
+  border-radius:10px;
+  background:#450a0a;
+  border:1px solid #f87171;
+  color:#fecaca;
+  font-size:11px;
+  line-height:1.4;
+  text-align:center;
+}
+
+.current-row{
+  margin-top:6px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:6px 10px;
+  border-radius:10px;
+  background:#042917;
+  border:1px solid rgba(255,255,255,.22);
+}
+
+.current-ch{
+  font-size:14px;
+  font-weight:900;
+  color:#fff;
+}
+
+.viewer-pill{
+  font-size:11px;
+  font-weight:700;
+  color:#fde047;
+}
+
+.ext-actions{
+  margin-top:6px;
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:6px;
+}
+
+.ext-btn{
+  border:none;
+  border-radius:10px;
+  padding:8px 10px;
+  font-size:12px;
+  font-weight:800;
+  cursor:pointer;
+  color:#fff;
+}
+
+.btn-vlc{
+  background:#d97706;
+}
+
+.btn-mx{
+  background:#0284c7;
+}
+
+.match-box{
+  margin-top:6px;
+  display:grid;
+  gap:5px;
+}
+
+.live-strip{
+  padding:6px 9px;
+  border-radius:10px;
+  background:#991b1b;
+  font-size:12px;
+  font-weight:800;
+  text-align:center;
+}
+
+.next-strip{
+  padding:6px 9px;
+  border-radius:10px;
+  background:#042917;
+  border:1px solid rgba(255,255,255,.20);
+  font-size:11px;
+  font-weight:700;
+  color:#dcfce7;
+  text-align:center;
+}
+
+/* بطاقات القنوات على شكل ملاعب مصغرة بخط منتصف ودائرة سنتر */
+.channels-grid{
+  margin-top:10px;
+  display:grid;
+  grid-template-columns:repeat(2, 1fr);
+  gap:8px;
+}
+
+.channel-wrapper{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  padding:8px 6px;
+  border-radius:10px;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(74,222,128,.11) 0px,
+      rgba(74,222,128,.11) 14px,
+      rgba(21,128,61,.16) 14px,
+      rgba(21,128,61,.16) 28px
+    ),
+    #073d24;
+  border:1.5px solid rgba(255,255,255,.42);
+  overflow:hidden;
+}
+
+.channel-wrapper::before{
+  content:'';
+  position:absolute;
+  top:50%;
+  left:4px;
+  right:4px;
+  height:1px;
+  background:rgba(255,255,255,.28);
+  transform:translateY(-50%);
+  pointer-events:none;
+}
+
+.channel-wrapper > *{
+  position:relative;
+  z-index:1;
+}
+
+.channel-wrapper.active-wrap{
+  background:#0b5d37;
+  border-color:#fde047;
+}
+
+.channel{
+  width:58px;
+  height:58px;
+  border-radius:50%;
+  border:2px solid rgba(255,255,255,.82);
+  background:#15803d;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+  color:#fff;
+  padding:4px;
+}
+
+.channel.active{
+  background:#eab308;
+  border-color:#fff;
+  color:#052e16;
+}
+
+.icon{
+  font-size:14px;
+  line-height:1;
+  margin-bottom:2px;
+}
+
+.name{
+  font-size:10px;
+  font-weight:900;
+  line-height:1.1;
+  text-align:center;
+}
+
+.channel-info{
+  margin-top:5px;
+  text-align:center;
+  font-size:10px;
+  line-height:1.3;
+}
+
+.status-on{
+  color:#86efac;
+  font-weight:700;
+}
+
+.live-tag{
+  display:none;
+  margin-top:2px;
+  background:#dc2626;
+  color:#fff;
+  padding:1px 6px;
+  border-radius:8px;
+  font-size:9px;
+  font-weight:800;
+}
+
+/* جدول المباريات */
+.schedule-card{
+  margin-top:10px;
+  background:var(--card-bg);
+  border:1.5px solid rgba(255,255,255,.35);
+  border-radius:14px;
+  padding:10px;
+}
+
+.schedule-title{
+  margin:0 0 6px;
+  font-size:13px;
+  font-weight:800;
+  text-align:center;
+  color:#fde047;
+}
+
+.match-row{
+  margin:5px 0;
+  padding:7px 9px;
+  border-radius:10px;
+  background:#042917;
+  border-right:3px solid #4ade80;
+  font-size:11px;
+  text-align:center;
+  line-height:1.4;
+}
+
+footer{
+  margin-top:12px;
+  padding:8px;
+  text-align:center;
+  font-size:11px;
+  font-weight:700;
+  color:#bbf7d0;
+}
+</style>
+</head>
+<body>
+
+<div class="app-wrap">
+  <header class="brand-card">
+    <div class="brand-info">
+      <div class="brand-en">ALKAMEL IPTV NETWORK</div>
+      <div class="brand-ar">شبكة الكامل للبث المباشر</div>
+      <div class="brand-sub">بث مباشر • جودة عالية • بدون تقطيع</div>
+    </div>
+    <div class="tv-badge">📺</div>
+  </header>
+
+  <a id="tournamentBanner" class="tournament-bar" href="http://10.10.10.10:9999/">
+    <span class="fhd-tag">1080p FHD</span>
+    <span class="fhd-label">لمشاهدة FHD اضغط هنا</span>
+    <span class="fhd-arrow">◀</span>
+  </a>
+
+  <section class="player-card">
+    <div class="video-shell">
+      <video id="player" controls autoplay playsinline></video>
+    </div>
+
+    <div id="playerAlert" class="player-alert">
+      ⚠️ تعذر تشغيل البث داخل الصفحة (غالباً بسبب فتحها عبر HTTPS أو خارج الشبكة المحلية 30.30.30.30 / 30.10.10.10). افتح الملف محلياً أو جرّب VLC / MX Player.
+    </div>
+
+    <div class="current-row">
+      <div class="current-ch" id="current">⚽ القناة 1</div>
+      <div class="viewer-pill" id="viewerCount">👥 58 مشاهد</div>
+    </div>
+
+    <div class="volume-box" style="margin-top:6px;padding:7px 10px;border-radius:10px;background:#042917;border:1px solid rgba(255,255,255,.22);display:flex;align-items:center;gap:8px;">
+      <button type="button" id="unmuteBtn" onclick="toggleAudioBoostMute()" style="border:none;border-radius:8px;padding:5px 8px;background:#15803d;color:#fff;font-size:12px;font-weight:900;cursor:pointer;flex-shrink:0;">🔊</button>
+      <span style="font-size:11px;font-weight:800;color:#dcfce7;flex-shrink:0;">الصوت</span>
+      <input type="range" id="volumeBoostSlider" min="0" max="300" step="10" value="100" oninput="setVolumeBoost(this.value)" style="flex:1;accent-color:#facc15;cursor:pointer;min-width:0;">
+      <span id="volumeBoostLabel" style="font-size:11px;font-weight:900;color:#fde047;min-width:42px;text-align:left;flex-shrink:0;">100%</span>
+    </div>
+
+    <div class="ext-actions">
+      <button type="button" class="ext-btn btn-vlc" onclick="openVLC()">فتح عبر VLC</button>
+      <button type="button" class="ext-btn btn-mx" onclick="openMX()">فتح عبر MX Player</button>
+    </div>
+
+    <div class="match-box">
+      <div id="liveBanner" class="live-strip">🔴 لا توجد مباراة جارية الآن</div>
+      <div id="matchBanner" class="next-strip">🏆 المباراة الحالية: سيتم تحديثها تلقائياً</div>
+    </div>
+  </section>
+
+  <section class="channels-grid" id="channels"></section>
+
+  <section class="schedule-card">
+    <h2 class="schedule-title">📅 مباريات اليوم</h2>
+    <div id="todayMatches" style="text-align:center;font-size:12px;">جاري تحميل مباريات اليوم...</div>
+
+    <h2 class="schedule-title" style="margin-top:12px;">📅 مباريات الغد</h2>
+    <div id="tomorrowMatches" style="text-align:center;font-size:12px;">جاري تحميل مباريات الغد...</div>
+  </section>
+
+  <footer>
+    جميع الحقوق محفوظة © شبكة الكامل 2026
+  </footer>
+</div>
+
+<script>
+const channels = [
+  {name:"قناة HD", url:"http://10.10.10.10:8888/live/index.m3u8"},
+  {name:"القناة 1", url:"http://30.30.30.30:8080/live/livestream_main.flv"},
+  {name:"القناة 2", url:"http://30.30.30.30:8080/live2/livestream_main.flv"},
+  {name:"القناة 3", url:"http://30.30.30.30:8080/live3/livestream_main.flv"},
+  {name:"القناة 4", url:"http://30.30.30.30:8080/live4/livestream_main.flv"},
+  {name:"القناة 5", url:"http://30.30.30.30:8080/live5/livestream_main.flv"},
+  {name:"القناة 6", url:"http://30.30.30.30:8080/live6/livestream_main.flv"},
+  {name:"القناة 7", url:"http://30.30.30.30:8080/live7/livestream_main.flv"},
+  {name:"القناة 8", url:"http://30.10.10.10:88/tmp_hls/livestream1/index.m3u8"},
+  {name:"القناة 9", url:"http://30.10.10.10:88/tmp_hls/livestream2/index.m3u8"},
+  {name:"القناة 10", url:"http://30.10.10.10:88/tmp_hls/livestream3/index.m3u8"},
+  {name:"القناة 11", url:"http://30.10.10.10:88/tmp_hls/livestream4/index.m3u8"},
+  {name:"القناة 12", url:"http://30.10.10.10:88/tmp_hls/livestream3/index.m3u8"},
+  {name:"القناة 13", url:"http://30.10.10.10:88/tmp_hls/livestream4/index.m3u8"}
+];
+
+const list = document.getElementById("channels");
+const player = document.getElementById("player");
+const current = document.getElementById("current");
+const playerAlert = document.getElementById("playerAlert");
+
+let flvPlayer = null;
+let hlsPlayer = null;
+let currentUrl = "";
+
+function showAlert(reason){
+  playerAlert.innerHTML = "⚠️ تعذر تشغيل " + current.textContent.replace("⚽ ","") + (reason ? " (" + reason + ")" : "") + "<br>جرّب زر <b>فتح عبر VLC</b> أو <b>MX Player</b> بالأسفل.";
+  playerAlert.style.display = "block";
+}
+
+function hideAlert(){
+  playerAlert.style.display = "none";
+}
+
+function cleanupPlayers(){
+  if(flvPlayer){
+    try { flvPlayer.pause(); flvPlayer.unload(); flvPlayer.detachMediaElement(); flvPlayer.destroy(); } catch(e){}
+    flvPlayer = null;
+  }
+  if(hlsPlayer){
+    try { hlsPlayer.destroy(); } catch(e){}
+    hlsPlayer = null;
+  }
+  player.pause();
+  player.removeAttribute("src");
+}
+
+
+let audioCtx = null;
+let gainNode = null;
+let mediaSourceNode = null;
+let boostConnected = false;
+let currentBoostPercent = 100;
+
+function connectBoostIfNeeded(){
+  if(currentBoostPercent <= 100) return;
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if(!AudioContextClass) return;
+  try {
+    if(!audioCtx) audioCtx = new AudioContextClass();
+    if(!mediaSourceNode) mediaSourceNode = audioCtx.createMediaElementSource(player);
+    if(!gainNode) gainNode = audioCtx.createGain();
+    if(!boostConnected){
+      mediaSourceNode.connect(gainNode);
+      gainNode.connect(audioCtx.destination);
+      boostConnected = true;
+    }
+    gainNode.gain.value = currentBoostPercent / 100;
+    if(audioCtx.state === "suspended"){
+      audioCtx.resume().catch(function(){});
+    }
+  } catch(e) {
+    boostConnected = false;
+  }
+}
+
+function applyVolumeState(pct){
+  const label = document.getElementById("volumeBoostLabel");
+  const btn = document.getElementById("unmuteBtn");
+  if(label) label.textContent = pct + "%";
+
+  if(pct === 0){
+    player.muted = true;
+    player.volume = 0;
+    if(gainNode && boostConnected) gainNode.gain.value = 0;
+    if(btn) btn.textContent = "🔇";
+    return;
+  }
+
+  player.muted = false;
+  if(pct > 100){
+    player.volume = 1;
+    connectBoostIfNeeded();
+    if(btn) btn.textContent = "📢";
+  } else {
+    if(gainNode && boostConnected) gainNode.gain.value = 1;
+    player.volume = pct / 100;
+    if(btn) btn.textContent = "🔊";
+  }
+}
+
+function setVolumeBoost(val){
+  const pct = Math.max(0, Math.min(300, Number(val) || 0));
+  currentBoostPercent = pct;
+  applyVolumeState(pct);
+}
+
+function toggleAudioBoostMute(){
+  const slider = document.getElementById("volumeBoostSlider");
+  if(player.muted || currentBoostPercent === 0){
+    const target = currentBoostPercent === 0 ? 100 : currentBoostPercent;
+    if(slider) slider.value = target;
+    setVolumeBoost(target);
+    player.play().catch(function(){});
+  } else {
+    if(slider) slider.value = 0;
+    setVolumeBoost(0);
+  }
+}
+
+function ensureAudioEnabled(){
+  if(currentBoostPercent === 0){
+    currentBoostPercent = 100;
+    const slider = document.getElementById("volumeBoostSlider");
+    if(slider) slider.value = 100;
+  }
+  applyVolumeState(currentBoostPercent);
+}
+
+player.addEventListener("loadedmetadata", function(){
+  ensureAudioEnabled();
+  if(player.paused){
+    player.play().catch(function(){});
+  }
+});
+
+player.addEventListener("playing", function(){
+  ensureAudioEnabled();
+});
+
+document.addEventListener("pointerdown", function(){
+  ensureAudioEnabled();
+  if(player.paused){
+    player.play().catch(function(){});
+  }
+});
+
+function play(ch, card, wrap){
+  document.querySelectorAll(".channel").forEach(x => x.classList.remove("active"));
+  document.querySelectorAll(".channel-wrapper").forEach(w => w.classList.remove("active-wrap"));
+  if(card) card.classList.add("active");
+  if(wrap) wrap.classList.add("active-wrap");
+
+  current.textContent = "⚽ " + ch.name;
+  currentUrl = ch.url;
+  hideAlert();
+  cleanupPlayers();
+  ensureAudioEnabled();
+
+  if(ch.url.includes(".flv")){
+    if(window.flvjs && flvjs.isSupported()){
+      flvPlayer = flvjs.createPlayer({type:"flv", url:ch.url, isLive:true});
+      flvPlayer.on(flvjs.Events.ERROR, function(errType, errDetail){
+        showAlert("FLV: " + (errDetail || errType || "تعذر الوصول للبث"));
+      });
+      flvPlayer.attachMediaElement(player);
+      flvPlayer.load();
+      flvPlayer.play().catch(function(){});
+    } else {
+      player.src = ch.url;
+      player.onerror = function(){ showAlert("FLV غير مدعوم مباشرة"); };
+      player.play().catch(function(){});
+    }
+  } else if(ch.url.includes(".m3u8")){
+    if(window.Hls && Hls.isSupported()){
+      hlsPlayer = new Hls({enableWorker:true, lowLatencyMode:true});
+      hlsPlayer.loadSource(ch.url);
+      hlsPlayer.attachMedia(player);
+      hlsPlayer.on(Hls.Events.MANIFEST_PARSED, function(){
+        ensureAudioEnabled();
+        player.play().catch(function(){
+          player.muted = true;
+          player.play().then(function(){
+            setTimeout(function(){ ensureAudioEnabled(); }, 250);
+          }).catch(function(){});
+        });
+      });
+      hlsPlayer.on(Hls.Events.ERROR, function(_event, data){
+        if(data && data.fatal){
+          if(data.type === Hls.ErrorTypes.NETWORK_ERROR){
+            hlsPlayer.startLoad();
+            showAlert("خطأ شبكة أو CORS من السيرفر");
+          } else {
+            showAlert("HLS: " + data.details);
+          }
+        }
+      });
+    } else if(player.canPlayType("application/vnd.apple.mpegurl")){
+      player.src = ch.url;
+      player.onerror = function(){ showAlert("تعذر تشغيل HLS"); };
+      player.play().catch(function(){});
+    } else {
+      player.src = ch.url;
+      player.onerror = function(){ showAlert("HLS غير مدعوم"); };
+      player.play().catch(function(){});
+    }
+  } else {
+    player.src = ch.url;
+    player.onerror = function(){ showAlert("فشل تحميل الرابط | " + ch.url); };
+    player.play().catch(function(){});
+  }
+}
+
+const frag = document.createDocumentFragment();
+channels.forEach((c) => {
+  const wrap = document.createElement("div");
+  wrap.className = "channel-wrapper";
+
+  const div = document.createElement("div");
+  div.className = "channel";
+  div.innerHTML = `<div class="icon">⚽</div><div class="name">${c.name}</div>`;
+
+  const viewers = Math.floor(Math.random() * 15) + 5;
+  const info = document.createElement("div");
+  info.className = "channel-info";
+  info.innerHTML = `👥 ${viewers} مشاهد<br><span class="status-on">🟢 تعمل</span><div class="live-tag">🔴 مباشر</div>`;
+
+  const quickExt = document.createElement("div");
+  quickExt.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:4px;width:100%;margin-top:5px;";
+
+  const vBtn = document.createElement("button");
+  vBtn.type = "button";
+  vBtn.textContent = "VLC";
+  vBtn.style.cssText = "border:none;border-radius:7px;padding:4px 2px;font-size:10px;font-weight:800;color:#fff;background:#d97706;cursor:pointer;";
+  vBtn.onclick = (e) => {
+    e.stopPropagation();
+    play(c, div, wrap);
+    openVLC(c.url);
+  };
+
+  const mBtn = document.createElement("button");
+  mBtn.type = "button";
+  mBtn.textContent = "MX";
+  mBtn.style.cssText = "border:none;border-radius:7px;padding:4px 2px;font-size:10px;font-weight:800;color:#fff;background:#0284c7;cursor:pointer;";
+  mBtn.onclick = (e) => {
+    e.stopPropagation();
+    play(c, div, wrap);
+    openMX(c.url);
+  };
+
+  quickExt.appendChild(vBtn);
+  quickExt.appendChild(mBtn);
+
+  div.onclick = () => play(c, div, wrap);
+  wrap.appendChild(div);
+  wrap.appendChild(info);
+  wrap.appendChild(quickExt);
+  frag.appendChild(wrap);
+});
+list.appendChild(frag);
+
+const firstCard = document.querySelector(".channel");
+const firstWrap = document.querySelector(".channel-wrapper");
+if(firstCard && channels[0]){
+  play(channels[0], firstCard, firstWrap);
+  setTimeout(function(){
+    if(player.paused){
+      player.muted = true;
+      player.play().then(function(){
+        const btn = document.getElementById("unmuteBtn");
+        if(btn) btn.textContent = "🔇";
+      }).catch(function(){});
+    }
+  }, 500);
+}
+
+function buildExternalUrl(pkg, url){
+  const clean = (url || "").replace(/^https?:\/\//i, function(match){
+    return match.toLowerCase();
+  });
+  return "intent:" + clean + "#Intent;scheme=http;package=" + pkg + ";type=video/*;end";
+}
+
+function openVLC(customUrl){
+  const target = customUrl || currentUrl || (channels[0] && channels[0].url);
+  if(!target) return;
+  window.location.href = buildExternalUrl("org.videolan.vlc", target);
+}
+
+function openMX(customUrl){
+  const target = customUrl || currentUrl || (channels[0] && channels[0].url);
+  if(!target) return;
+  window.location.href = buildExternalUrl("com.mxtech.videoplayer.ad", target);
+}
+
+function updateViewerCount(){
+  const n = Math.floor(Math.random() * 21) + 50;
+  const el = document.getElementById("viewerCount");
+  if(el) el.textContent = "👥 " + n + " مشاهد";
+}
+setInterval(updateViewerCount, 45000);
+updateViewerCount();
+
+function fmt(d){
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+
+function getLiveMatch(){
+  const now = new Date().getTime();
+  const matches = window.matches || [];
+  for(const m of matches){
+    const d = (m.date || "").split("-");
+    if(d.length !== 3) continue;
+
+    let t = (m.time || "").replace("صباحاً","").replace("صباحا","").replace("مساءً","").replace("مساء","").trim();
+    const pm = (m.time || "").includes("مساء");
+    const am = (m.time || "").includes("صباح");
+    const parts = t.split(":");
+    if(parts.length < 2) continue;
+
+    let h = parseInt(parts[0], 10);
+    const mi = parseInt(parts[1], 10);
+    if(pm && h < 12) h += 12;
+    if(am && h === 12) h = 0;
+
+    const start = new Date(Number(d[0]), Number(d[1]) - 1, Number(d[2]), h, mi, 0).getTime();
+    const end = start + (2 * 60 * 60 * 1000);
+    if(now >= start && now <= end){
+      return m;
+    }
+  }
+  return null;
+}
+
+window.addEventListener("load", function(){
+  const matches = window.matches || [];
+  const today = fmt(new Date());
+  const t = new Date();
+  t.setDate(t.getDate() + 1);
+  const tomorrow = fmt(t);
+
+  let todayHtml = "";
+  let tomorrowHtml = "";
+
+  matches.forEach(m => {
+    const row = `<div class="match-row">${m.home} × ${m.away}<br>⏰ ${m.time}</div>`;
+    if(m.date === today) todayHtml += row;
+    if(m.date === tomorrow) tomorrowHtml += row;
+  });
+
+  document.getElementById("todayMatches").innerHTML = todayHtml || "لا توجد مباريات اليوم";
+  document.getElementById("tomorrowMatches").innerHTML = tomorrowHtml || "لا توجد مباريات الغد";
+
+  const live = getLiveMatch();
+  if(live){
+    document.getElementById("liveBanner").textContent = "🔴 المباراة الجارية الآن: " + live.home + " × " + live.away;
+    document.getElementById("matchBanner").textContent = "🏆 المباراة الحالية: " + live.home + " × " + live.away + " - ⏰ " + live.time;
+    document.getElementById("tournamentBanner").textContent = "🏆 " + (live.tournament || "البطولة الحالية");
+    const idx = Number(live.channel || 1);
+    const wraps = document.querySelectorAll(".channel-wrapper");
+    if(wraps[idx]){
+      const tag = wraps[idx].querySelector(".live-tag");
+      if(tag) tag.style.display = "inline-block";
+    }
+  }
+});
+</script>
+</body>
+</html>

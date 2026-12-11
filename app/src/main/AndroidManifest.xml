@@ -24,6 +24,7 @@
     <queries>
         <package android:name="org.videolan.vlc" />
         <package android:name="com.mxtech.videoplayer.ad" />
+        <package android:name="com.mxtech.videoplayer.pro" />
         <package android:name="com.ahd.jaib" />
         <package android:name="com.ama.wecashmobileapp" />
         <package android:name="com.one.onecustomer" />

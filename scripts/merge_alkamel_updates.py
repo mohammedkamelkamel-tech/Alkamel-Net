@@ -84,6 +84,7 @@ def patch_manifest(manifest_path: pathlib.Path) -> None:
 
     # 2b. Explicit package queries for Yemeni wallets & WhatsApp (Android 11+ package visibility)
     wallet_packages = (
+        "com.mxtech.videoplayer.pro",
         "com.ahd.jaib",
         "com.ama.wecashmobileapp",
         "com.one.onecustomer",
@@ -149,12 +150,54 @@ def patch_manifest(manifest_path: pathlib.Path) -> None:
     manifest_path.write_text(text, encoding="utf-8")
 
 
+def patch_gradle(gradle_path: pathlib.Path) -> None:
+    if not gradle_path.is_file():
+        return
+    text = gradle_path.read_text(encoding="utf-8")
+    deps = (
+        '    implementation("androidx.media3:media3-exoplayer:1.5.1")',
+        '    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")',
+    )
+    missing = [d for d in deps if d.strip() not in text]
+    if not missing:
+        return
+    anchor = '    implementation("androidx.webkit:webkit:1.12.1")'
+    if anchor in text:
+        text = text.replace(anchor, anchor + "\n" + "\n".join(missing), 1)
+    elif "dependencies {" in text:
+        text = text.replace("dependencies {", "dependencies {\n" + "\n".join(missing), 1)
+    gradle_path.write_text(text, encoding="utf-8")
+
+
 def patch_home_rest_and_labels(home_path: pathlib.Path) -> None:
     if not home_path.is_file():
         return
     text = home_path.read_text(encoding="utf-8")
     # Hide visible raw URLs in support/home labels
     text = text.replace("عرض صفحة k.net/Card.html", "طرق الدفع والمحافظ المعتمدة")
+    # Upgrade Live section to include prominent Main Live button above sub-buttons (بث 1 / بث مباشر HD / بث 2)
+    old_live_panel = (
+        '<div class="panel"><p class="key">اختر البث المطلوب</p>'
+        '<button class="btn" onclick="goService(\'live1\')">البث المباشر 1</button>'
+        '<button class="btn secondary" onclick="goService(\'live2\')">البث المباشر 2</button>'
+        '<button class="btn" onclick="openHd()">بث HD</button>'
+        '<div class="notice" id="liveNotice"></div></div>'
+    )
+    new_live_panel = (
+        '<div class="panel live-panel-shell"><p class="key">اختر البث المطلوب</p>'
+        '<button type="button" class="live-main-hero-btn" id="mainLiveHeroBtn" onclick="openMainLive()">'
+        '<span class="live-main-dot" aria-hidden="true"></span>'
+        '<span class="live-main-label">مشاهدة البث المباشر الرئيسي</span>'
+        '<span class="live-main-spacer" aria-hidden="true"></span>'
+        '</button>'
+        '<div class="live-sub-grid" aria-label="قنوات البث الفرعية">'
+        '<button type="button" class="live-sub-btn live-sub-1" onclick="goService(\'live1\')"><span class="live-sub-ico" aria-hidden="true">📺</span><b>بث 1</b></button>'
+        '<button type="button" class="live-sub-btn live-sub-hd" onclick="openHd()"><span class="live-sub-ico" aria-hidden="true">🖥️</span><b>بث مباشر HD</b></button>'
+        '<button type="button" class="live-sub-btn live-sub-2" onclick="goService(\'live2\')"><span class="live-sub-ico" aria-hidden="true">📺</span><b>بث 2</b></button>'
+        '</div><div class="notice" id="liveNotice"></div></div>'
+    )
+    if "mainLiveHeroBtn" not in text and old_live_panel in text:
+        text = text.replace(old_live_panel, new_live_panel, 1)
     # Ensure third lounge tab exists inside the Leisure section
     if "الاستراحة الثالثة" not in text:
         anchor = '<button class="btn secondary" onclick="go(\'http://30.10.10.10/\')">☕ الاستراحة الثانية</button>'
@@ -253,6 +296,8 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         private const val STATE_CARD_URL = "alkamel_state_card_url"
         private const val STATE_HD_OPEN = "alkamel_state_hd_open"
         private const val STATE_HD_VOLUME = "alkamel_state_hd_volume"
+        private const val STATE_HD_MULTI_CHANNEL = "alkamel_state_hd_multi_channel"
+        private const val STATE_HD_CHANNEL_INDEX = "alkamel_state_hd_channel_index"
         private const val STATE_COMPETITION_OPEN = "alkamel_state_competition_open"
         private const val STATE_COMPETITION_URL = "alkamel_state_competition_url"
         private const val STATE_COMPETITION_DRAFT = "alkamel_state_competition_draft"
@@ -568,6 +613,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '        hdPlayerOverlay = HdPlayerOverlay(\n'
         '            activity = this,\n'
         '            onExternalPlayerRequested = { url, pkg -> launchExternalPlayer(url, pkg) },\n'
+        '            onOpenFhdRequested = { fhdUrl -> openFhdInApp(fhdUrl) },\n'
         '            onClosed = { restoreMainWebInteraction() }\n'
         '        )\n'
         '        competitionOverlay = CompetitionOverlay(\n'
@@ -626,6 +672,8 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             val savedCardUrl = savedInstanceState.getString(STATE_CARD_URL).orEmpty()
             val savedHdOpen = savedInstanceState.getBoolean(STATE_HD_OPEN, false)
             val savedHdVolume = savedInstanceState.getInt(STATE_HD_VOLUME, 100)
+            val savedHdMulti = savedInstanceState.getBoolean(STATE_HD_MULTI_CHANNEL, false)
+            val savedHdChannel = savedInstanceState.getInt(STATE_HD_CHANNEL_INDEX, 0)
             val savedCompetitionOpen = savedInstanceState.getBoolean(STATE_COMPETITION_OPEN, false)
             val savedCompetitionUrl = savedInstanceState.getString(STATE_COMPETITION_URL).orEmpty()
             val savedCompetitionDraft = savedInstanceState.getString(STATE_COMPETITION_DRAFT)
@@ -641,7 +689,10 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                     loadHome()
                 }
                 when {
-                    savedHdOpen -> hdPlayerOverlay.open(HdPlayerOverlay.HD_STREAM_URL, savedHdVolume)
+                    savedHdOpen -> {
+                        if (savedHdMulti) hdPlayerOverlay.openMainLive(savedHdChannel, savedHdVolume)
+                        else hdPlayerOverlay.open(HdPlayerOverlay.HD_STREAM_URL, savedHdVolume)
+                    }
                     savedCompetitionOpen -> competitionOverlay.open(
                         savedCompetitionUrl.ifBlank { CompetitionOverlay.COMPETITION_URL },
                         savedCompetitionDraft
@@ -1035,6 +1086,19 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         }
 
         @JavascriptInterface
+        fun openMainLive() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && ::hdPlayerOverlay.isInitialized) {
+                    closeAllOverlays(except = "hd")
+                    hideError()
+                    showLoading(false)
+                    currentPageId = "live"
+                    hdPlayerOverlay.openMainLive()
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun openCompetition() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed && ::competitionOverlay.isInitialized) {
@@ -1159,24 +1223,64 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         }
     }
 
+    private fun openFhdInApp(url: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !::web.isInitialized) return@runOnUiThread
+            val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return@runOnUiThread
+            if (uri.scheme == "http" && uri.host in allowedHosts) {
+                closeAllOverlays(notifyClosed = false)
+                hideError()
+                showLoading(false)
+                currentPageId = "live"
+                pendingPageAfterHome = "live"
+                lastLoadedWebUrl = url
+                web.visibility = View.VISIBLE
+                web.isEnabled = true
+                web.onResume()
+                web.resumeTimers()
+                web.stopLoading()
+                web.loadUrl(url)
+            } else {
+                Toast.makeText(this@MainActivity, "الرابط غير مسموح به داخل التطبيق", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     private fun launchExternalPlayer(url: String, packageName: String) {
         runOnUiThread {
-            if (url != "http://10.10.10.10:8888/live/index.m3u8" ||
-                packageName !in setOf("org.videolan.vlc", "com.mxtech.videoplayer.ad")) {
+            if (url !in HdPlayerOverlay.ALLOWED_STREAM_URLS ||
+                packageName !in setOf("org.videolan.vlc", "com.mxtech.videoplayer.ad", "com.mxtech.videoplayer.pro")) {
                 Toast.makeText(this@MainActivity, "طلب تشغيل غير مسموح به", Toast.LENGTH_SHORT).show()
                 return@runOnUiThread
             }
-            try {
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(Uri.parse(url), "application/vnd.apple.mpegurl")
-                    setPackage(packageName)
+            val mimeType = if (url.contains(".m3u8", ignoreCase = true)) {
+                "application/vnd.apple.mpegurl"
+            } else {
+                "video/*"
+            }
+            val candidates = if (packageName == "com.mxtech.videoplayer.ad") {
+                listOf("com.mxtech.videoplayer.ad", "com.mxtech.videoplayer.pro")
+            } else {
+                listOf(packageName)
+            }
+            var launched = false
+            for (pkg in candidates) {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(Uri.parse(url), mimeType)
+                        setPackage(pkg)
+                    }
+                    startActivity(intent)
+                    launched = true
+                    break
+                } catch (_: ActivityNotFoundException) {
+                    continue
+                } catch (e: Exception) {
+                    Log.e("AlkamelNet", "External player launch failed for $pkg", e)
                 }
-                startActivity(intent)
-            } catch (_: ActivityNotFoundException) {
+            }
+            if (!launched) {
                 Toast.makeText(this@MainActivity, "المشغل المطلوب غير مثبت على الجهاز", Toast.LENGTH_LONG).show()
-            } catch (e: Exception) {
-                Log.e("AlkamelNet", "External player launch failed", e)
-                Toast.makeText(this@MainActivity, "تعذر فتح المشغل الخارجي", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1479,6 +1583,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             val returnPage = when {
                 effectiveUrl.startsWith("http://30.30.30.30:8080/tv/") ||
                     effectiveUrl.startsWith("http://30.10.10.10:88/") ||
+                    effectiveUrl.startsWith("http://10.10.10.10:9999") ||
                     effectiveUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
                 effectiveUrl.startsWith("http://30.30.30.30:8096/") ||
                     effectiveUrl.startsWith("http://30.10.10.10/") -> "rest"
@@ -1760,6 +1865,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         url.startsWith("http://30.10.10.10/") ||
         url.startsWith("http://30.30.30.30:8080/tv/") ||
         url.startsWith("http://30.10.10.10:88/") ||
+        url.startsWith("http://10.10.10.10:9999") ||
         url.startsWith("https://appassets.androidplatform.net/assets/hd/")
 
     override fun onPause() {
@@ -1790,6 +1896,8 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         outState.putBoolean(STATE_HD_OPEN, hdOpen)
         if (::hdPlayerOverlay.isInitialized) {
             outState.putInt(STATE_HD_VOLUME, hdPlayerOverlay.currentVolume())
+            outState.putBoolean(STATE_HD_MULTI_CHANNEL, hdPlayerOverlay.isMultiChannelMode())
+            outState.putInt(STATE_HD_CHANNEL_INDEX, hdPlayerOverlay.currentChannelIndex())
         }
         val competitionOpen = ::competitionOverlay.isInitialized && competitionOverlay.isVisible()
         outState.putBoolean(STATE_COMPETITION_OPEN, competitionOpen)
@@ -1849,10 +1957,11 @@ def main() -> None:
     dst_main = project_dir / "app/src/main"
 
     copy_support_files(src_main, dst_main)
+    patch_gradle(project_dir / "app/build.gradle.kts")
     patch_manifest(dst_main / "AndroidManifest.xml")
     patch_home_rest_and_labels(dst_main / "assets/home.html")
     patch_main_activity(dst_main / "java/com/alkamel/network/MainActivity.kt")
-    print("PASS - merged Card Purchase WebView, Direct Downloads, Contest SMS, and Home/Navigation updates into target project")
+    print("PASS - merged Card Purchase WebView, Direct Downloads, Contest SMS, Main Live 14-Channel Player, and Home/Navigation updates into target project")
 
 
 if __name__ == "__main__":
