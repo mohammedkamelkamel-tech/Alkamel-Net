@@ -731,7 +731,7 @@ function onInstalledAppsResult(d){const n=$('appBlockNotice'),l=$('appBlockList'
 window.onInstalledAppsResult=onInstalledAppsResult;
 window.onAppBlockingResult=function(ok,message){const n=$('appBlockNotice');if(n)n.textContent=message||(ok?'تم تحديث إعدادات الحظر.':'تعذر تطبيق الحظر؛ تحقق من إذن VPN.');};
 
-function appBack(){const active=document.querySelector('.page.active');const pageId=active?.id||'home';if(/^support[1-6]$/.test(pageId)||pageId==='appBlock'){showPage('support');return;}if(pageId==='support'){showPage('home');return;}showPage('home');}
+function appBack(){const active=document.querySelector('.page.active');const pageId=active?.id||'home';if(/^support[1-6]$/.test(pageId)){showPage('support');return;}if(pageId==='appBlock'){showPage('support');return;}if(pageId==='support'){showPage('home');return;}showPage('home');}
 window.appBack=appBack;
 window.appOnResume=function(){try{if($('support1')?.classList.contains('active'))loadAppNetworkUsage();if($('appBlock')?.classList.contains('active'))loadAppsForBlocking();if($('query')?.classList.contains('active'))refreshStatus();if($('ads')?.classList.contains('active'))loadAds(false);if($('speed')?.classList.contains('active'))renderSpeeds();if($('ads')?.classList.contains('active'))startAdsTimer();}catch(e){console.error('Resume recovery failed',e);}};
 const adsSlider=$('adsSlider');if(adsSlider){adsSlider.addEventListener('touchstart',e=>{adsTouchStartX=e.changedTouches[0].screenX;},{passive:true});adsSlider.addEventListener('touchend',e=>{const delta=e.changedTouches[0].screenX-adsTouchStartX;if(Math.abs(delta)>40)showAd(adsIndex+(delta<0?1:-1));},{passive:true});}
