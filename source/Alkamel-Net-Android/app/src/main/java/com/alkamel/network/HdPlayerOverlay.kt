@@ -643,7 +643,7 @@ class HdPlayerOverlay(
         return true
     }
 
-    fun close() {
+    fun close(notifyClosed: Boolean = true) {
         mainHandler.removeCallbacks(retryRunnable)
         mainHandler.removeCallbacks(loadingTimeoutRunnable)
         userPaused = false
@@ -651,10 +651,11 @@ class HdPlayerOverlay(
         cinemaHudVisible = true
         releasePlayer()
         abandonAudioFocus()
+        rootView.clearFocus()
         rootView.visibility = View.GONE
         hideLoading()
         showErrorHidden()
-        onClosed()
+        if (notifyClosed) onClosed()
     }
 
     fun onPause() {

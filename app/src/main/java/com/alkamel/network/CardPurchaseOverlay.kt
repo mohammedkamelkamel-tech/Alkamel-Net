@@ -22,6 +22,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -42,6 +43,13 @@ class CardPurchaseOverlay(
     private val onClosed: () -> Unit
 ) {
 
+    data class WalletSpec(
+        val key: String,
+        val primaryPackage: String,
+        val packageCandidates: List<String>,
+        val keywords: List<String>
+    )
+
     companion object {
         const val CARD_PURCHASE_URL = "http://k.net/Card.html"
         private val INTERNAL_HOSTS = setOf(
@@ -49,19 +57,122 @@ class CardPurchaseOverlay(
             "k.com", "www.k.com",
             "30.30.30.30", "30.10.10.10", "10.10.10.10"
         )
-        private val KNOWN_WALLET_PACKAGES = mapOf(
-            "jaib" to listOf("com.ahd.jaib", "com.jaib.wallet", "com.jaib.app"),
-            "jawali" to listOf("com.weys.jawali", "com.jawali.wallet", "com.jawali.app"),
-            "jawaly" to listOf("com.weys.jawali", "com.jawali.wallet", "com.jawali.app"),
-            "floosak" to listOf("com.floosak.app", "com.floosak.wallet", "com.qcb.floosak"),
-            "onecash" to listOf("com.onecash.yemen", "com.onecash.app", "com.onecash.wallet"),
-            "kuraimi" to listOf("com.kuraimi.mfloos", "com.alkuraimi.jawwali", "com.kuraimi.wallet"),
-            "mfloos" to listOf("com.kuraimi.mfloos", "com.mfloos.app"),
-            "cash" to listOf("com.tamkeen.cash", "com.cash.wallet"),
-            "mobilemoney" to listOf("com.cacbank.mobilemoney", "com.mobilemoney.yemen"),
-            "sabacash" to listOf("com.sabacash.app", "com.sabacash.wallet"),
-            "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b")
+        val WALLET_SPECS = listOf(
+            WalletSpec(
+                key = "jaib",
+                primaryPackage = "com.ahd.jaib",
+                packageCandidates = listOf("com.ahd.jaib", "com.jaib.wallet", "com.jaib.app"),
+                keywords = listOf("jaib", "ahd.jaib", "جيب", "محفظة جيب")
+            ),
+            WalletSpec(
+                key = "jawali",
+                primaryPackage = "com.ama.wecashmobileapp",
+                packageCandidates = listOf(
+                    "com.ama.wecashmobileapp",
+                    "com.wecash.jawali",
+                    "com.weys.jawali",
+                    "com.jawali.wallet",
+                    "com.jawali.app"
+                ),
+                keywords = listOf("jawali", "jawaly", "wecash", "جوالي", "محفظة جوالي")
+            ),
+            WalletSpec(
+                key = "onecash",
+                primaryPackage = "com.one.onecustomer",
+                packageCandidates = listOf(
+                    "com.one.onecustomer",
+                    "com.one.onemerchant",
+                    "com.one.oneagent",
+                    "com.onecash.yemen",
+                    "com.onecash.app",
+                    "com.onecash.wallet"
+                ),
+                keywords = listOf("onecash", "one cash", "onecustomer", "ون كاش", "ونكاش", "محفظة ون كاش")
+            ),
+            WalletSpec(
+                key = "floosak",
+                primaryPackage = "co.ysys.floosak",
+                packageCandidates = listOf(
+                    "co.ysys.floosak",
+                    "com.ysys.floosak",
+                    "com.floosak.app",
+                    "com.floosak.wallet",
+                    "com.qcb.floosak"
+                ),
+                keywords = listOf("floosak", "flosak", "فلوسك", "محفظة فلوسك")
+            ),
+            WalletSpec(
+                key = "kuraimi",
+                primaryPackage = "com.kuraimi.mfloos",
+                packageCandidates = listOf("com.kuraimi.mfloos", "com.alkuraimi.jawwali", "com.kuraimi.wallet"),
+                keywords = listOf("kuraimi", "mfloos", "الكريمي", "ام فلوس", "إم فلوس")
+            ),
+            WalletSpec(
+                key = "cash",
+                primaryPackage = "com.tamkeen.cash",
+                packageCandidates = listOf("com.tamkeen.cash", "com.cash.wallet"),
+                keywords = listOf("tamkeen.cash", "محفظة كاش", "كاش")
+            ),
+            WalletSpec(
+                key = "mobilemoney",
+                primaryPackage = "com.cacbank.mobilemoney",
+                packageCandidates = listOf("com.cacbank.mobilemoney", "com.mobilemoney.yemen"),
+                keywords = listOf("mobilemoney", "mobile money", "موبايل موني")
+            ),
+            WalletSpec(
+                key = "sabacash",
+                primaryPackage = "com.sabacash.app",
+                packageCandidates = listOf("com.sabacash.app", "com.sabacash.wallet"),
+                keywords = listOf("sabacash", "saba cash", "سبأ كاش", "سبا كاش")
+            ),
+            WalletSpec(
+                key = "whatsapp",
+                primaryPackage = "com.whatsapp",
+                packageCandidates = listOf("com.whatsapp", "com.whatsapp.w4b"),
+                keywords = listOf("whatsapp", "wa.me", "واتساب", "واتس")
+            )
         )
+
+        private const val WALLET_TRACKER_JS = """
+            (function(){
+              if(window.__alkamelWalletTrackerInstalled) return;
+              window.__alkamelWalletTrackerInstalled = true;
+              function cardContextFrom(el){
+                var cur = el;
+                for(var i=0;i<6 && cur;i++){
+                  var txt = (cur.innerText || cur.textContent || '').trim();
+                  if(txt.length >= 6 && txt.length <= 280 && /جيب|جوالي|ون\s*كاش|فلوسك|الكريمي|كاش|سبأ|موبايل|jaib|jawali|jawaly|one\s*cash|floosak|kuraimi|mfloos/i.test(txt)){
+                    return txt.replace(/\s+/g,' ').slice(0,220);
+                  }
+                  cur = cur.parentElement;
+                }
+                return (el && (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '')) || '';
+              }
+              function capture(ev){
+                try{
+                  var t = ev.target && ev.target.closest ? ev.target.closest('button,a,[onclick]') : ev.target;
+                  if(!t) return;
+                  var ctx = cardContextFrom(t);
+                  if(ctx && window.CardWalletBridge && typeof window.CardWalletBridge.rememberWalletContext === 'function'){
+                    window.CardWalletBridge.rememberWalletContext(ctx);
+                  }
+                }catch(e){}
+              }
+              document.addEventListener('pointerdown', capture, true);
+              document.addEventListener('click', capture, true);
+            })();
+        """
+    }
+
+    private inner class WalletBridge {
+        @JavascriptInterface
+        fun rememberWalletContext(text: String?) {
+            val clean = text?.trim().orEmpty()
+            if (clean.isNotEmpty()) {
+                lastWalletHint = clean
+                lastWalletHintAtMs = System.currentTimeMillis()
+            }
+        }
     }
 
     val rootView: LinearLayout
@@ -75,6 +186,9 @@ class CardPurchaseOverlay(
     private var cardWeb: WebView? = null
     private var lastLoadedUrl: String = CARD_PURCHASE_URL
     private var hadMainFrameError = false
+    private var hasLoadedSuccessfully = false
+    @Volatile private var lastWalletHint: String = ""
+    @Volatile private var lastWalletHintAtMs: Long = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hideLoadingTimeout = Runnable {
         loadingOverlay.visibility = View.GONE
@@ -207,7 +321,7 @@ class CardPurchaseOverlay(
         }
 
         errorDetailView = TextView(activity).apply {
-            text = "تعذر الاتصال بالرابط http://k.net/Card.html.\nتأكد من اتصالك بشبكة الكامل ثم أعد المحاولة."
+            text = "تعذر تحميل صفحة خطوات شراء الكروت.\nتأكد من اتصالك بشبكة الكامل ثم أعد المحاولة."
             setTextColor(Color.rgb(198, 218, 236))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             gravity = Gravity.CENTER
@@ -279,7 +393,7 @@ class CardPurchaseOverlay(
     fun open(url: String = CARD_PURCHASE_URL) {
         ensureWebView()
         val targetUrl = url.ifBlank { CARD_PURCHASE_URL }
-        val alreadyLoadedSame = isVisible() &&
+        val alreadyLoadedSame = hasLoadedSuccessfully &&
             !hadMainFrameError &&
             cardWeb?.url == targetUrl &&
             errorOverlay.visibility != View.VISIBLE
@@ -322,16 +436,17 @@ class CardPurchaseOverlay(
         return true
     }
 
-    fun close() {
+    fun close(notifyClosed: Boolean = true) {
         mainHandler.removeCallbacks(hideLoadingTimeout)
         hadMainFrameError = false
         hideSoftKeyboard()
         cardWeb?.clearFocus()
+        rootView.clearFocus()
         rootView.visibility = View.GONE
         cardWeb?.stopLoading()
         showLoading(false)
         hideError()
-        onClosed()
+        if (notifyClosed) onClosed()
     }
 
     fun onResume() {
@@ -349,11 +464,13 @@ class CardPurchaseOverlay(
     fun destroy() {
         mainHandler.removeCallbacks(hideLoadingTimeout)
         cardWeb?.apply {
+            removeJavascriptInterface("CardWalletBridge")
             stopLoading()
             loadUrl("about:blank")
             destroy()
         }
         cardWeb = null
+        hasLoadedSuccessfully = false
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -382,6 +499,8 @@ class CardPurchaseOverlay(
                 setAcceptCookie(true)
                 setAcceptThirdPartyCookies(webView, true)
             }
+
+            addJavascriptInterface(WalletBridge(), "CardWalletBridge")
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
                 showLoading(false)
@@ -499,11 +618,18 @@ class CardPurchaseOverlay(
                     runCatching { CookieManager.getInstance().flush() }
                     updateBackButtonLabel()
                     if (!hadMainFrameError) {
-                        val pageTitle = view?.title?.trim()
-                        if (!pageTitle.isNullOrBlank() && !pageTitle.startsWith("http")) {
-                            titleView.text = pageTitle
+                        hasLoadedSuccessfully = true
+                        view?.evaluateJavascript(WALLET_TRACKER_JS, null)
+                        val pageTitle = view?.title?.trim().orEmpty()
+                        val looksLikeUrl = pageTitle.startsWith("http", ignoreCase = true) ||
+                            pageTitle.contains("k.net", ignoreCase = true) ||
+                            pageTitle.contains("k.com", ignoreCase = true) ||
+                            pageTitle.contains(".html", ignoreCase = true) ||
+                            pageTitle.contains("://")
+                        titleView.text = if (pageTitle.isNotBlank() && !looksLikeUrl) {
+                            pageTitle
                         } else {
-                            titleView.text = "خطوات شراء الكروت"
+                            "خطوات شراء الكروت"
                         }
                     }
                 }
@@ -518,6 +644,7 @@ class CardPurchaseOverlay(
                     super.onReceivedError(view, errorCode, description, failingUrl)
                     if (failingUrl == view?.url || failingUrl == lastLoadedUrl) {
                         hadMainFrameError = true
+                        hasLoadedSuccessfully = false
                         showError(
                             "تعذر تحميل الصفحة من شبكة الكامل.\nتأكد من اتصالك بالشبكة ثم أعد المحاولة."
                         )
@@ -532,6 +659,7 @@ class CardPurchaseOverlay(
                     super.onReceivedError(view, request, error)
                     if (request?.isForMainFrame == true) {
                         hadMainFrameError = true
+                        hasLoadedSuccessfully = false
                         showError(
                             "تعذر تحميل الصفحة من شبكة الكامل.\nتأكد من اتصالك بالشبكة أو الإنترنت ثم أعد المحاولة."
                         )
@@ -546,6 +674,7 @@ class CardPurchaseOverlay(
                     super.onReceivedHttpError(view, request, errorResponse)
                     if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
                         hadMainFrameError = true
+                        hasLoadedSuccessfully = false
                         val code = errorResponse?.statusCode ?: 0
                         showError("تعذر فتح صفحة خطوات شراء الكروت (رمز الخطأ: $code).\nيرجى المحاولة مرة أخرى.")
                     }
@@ -556,6 +685,111 @@ class CardPurchaseOverlay(
         webContainer.addView(wv, 0, FrameLayout.LayoutParams(-1, -1))
     }
 
+    private fun recentWalletHint(): String {
+        val age = System.currentTimeMillis() - lastWalletHintAtMs
+        return if (age in 0..8000L) lastWalletHint else ""
+    }
+
+    private fun isSearchEngineUrl(uri: Uri): Boolean {
+        val host = uri.host?.lowercase().orEmpty()
+        val path = uri.path?.lowercase().orEmpty()
+        return ((host.contains("google.") && (path.startsWith("/search") || path.startsWith("/m"))) ||
+            (host == "play.google.com" && path.startsWith("/store/search")) ||
+            host.contains("bing.com") || host.contains("duckduckgo.com"))
+    }
+
+    private fun matchWalletSpec(vararg rawHints: String?): WalletSpec? {
+        val combined = rawHints.filterNotNull().joinToString(" ").lowercase()
+        if (combined.isBlank()) return null
+        for (spec in WALLET_SPECS) {
+            if (spec.packageCandidates.any { combined.contains(it.lowercase()) } ||
+                spec.keywords.any { combined.contains(it.lowercase()) }
+            ) {
+                return spec
+            }
+        }
+        return null
+    }
+
+    private fun launchWalletDirectlyOrStore(spec: WalletSpec?, explicitPkg: String? = null): Boolean {
+        val tried = mutableSetOf<String>()
+
+        if (!explicitPkg.isNullOrBlank()) {
+            tried.add(explicitPkg)
+            if (tryLaunchPackage(explicitPkg)) return true
+        }
+
+        if (spec != null) {
+            for (pkg in spec.packageCandidates) {
+                if (tried.add(pkg) && tryLaunchPackage(pkg)) {
+                    return true
+                }
+            }
+            val dynamicPkg = findInstalledWalletPackage(spec)
+            if (!dynamicPkg.isNullOrBlank() && tried.add(dynamicPkg) && tryLaunchPackage(dynamicPkg)) {
+                return true
+            }
+            val storePkg = explicitPkg?.takeIf { it.contains('.') } ?: spec.primaryPackage
+            if (openPlayStoreFallback(storePkg)) {
+                Toast.makeText(activity, "تطبيق المحفظة غير مثبت؛ تم فتح صفحة التطبيق في المتجر", Toast.LENGTH_SHORT).show()
+                return true
+            }
+            return showLinkError("تطبيق المحفظة غير مثبت على جهازك حالياً")
+        }
+
+        if (!explicitPkg.isNullOrBlank()) {
+            val dynamicByPkg = findInstalledPackageByToken(explicitPkg.substringAfterLast('.'))
+            if (!dynamicByPkg.isNullOrBlank() && tried.add(dynamicByPkg) && tryLaunchPackage(dynamicByPkg)) {
+                return true
+            }
+            if (openPlayStoreFallback(explicitPkg)) {
+                Toast.makeText(activity, "تطبيق المحفظة غير مثبت؛ تم فتح صفحة التطبيق في المتجر", Toast.LENGTH_SHORT).show()
+                return true
+            }
+            return showLinkError("تطبيق المحفظة غير مثبت على جهازك حالياً")
+        }
+
+        return false
+    }
+
+    private fun findInstalledWalletPackage(spec: WalletSpec): String? {
+        val pm = activity.packageManager
+        val installed = runCatching { pm.getInstalledApplications(0) }.getOrNull() ?: return null
+        val selfPkg = activity.packageName
+        for (app in installed) {
+            val pkg = app.packageName ?: continue
+            if (pkg == selfPkg) continue
+            val lowerPkg = pkg.lowercase()
+            val label = runCatching { pm.getApplicationLabel(app)?.toString().orEmpty() }.getOrDefault("").lowercase()
+            val matched = spec.keywords.any { kw ->
+                val cleanKw = kw.lowercase()
+                cleanKw.length >= 3 && (lowerPkg.contains(cleanKw) || label.contains(cleanKw))
+            }
+            if (matched && pm.getLaunchIntentForPackage(pkg) != null) {
+                return pkg
+            }
+        }
+        return null
+    }
+
+    private fun findInstalledPackageByToken(token: String): String? {
+        val clean = token.lowercase().trim()
+        if (clean.length < 4) return null
+        val pm = activity.packageManager
+        val installed = runCatching { pm.getInstalledApplications(0) }.getOrNull() ?: return null
+        val selfPkg = activity.packageName
+        for (app in installed) {
+            val pkg = app.packageName ?: continue
+            if (pkg == selfPkg) continue
+            val lowerPkg = pkg.lowercase()
+            val label = runCatching { pm.getApplicationLabel(app)?.toString().orEmpty() }.getOrDefault("").lowercase()
+            if ((lowerPkg.contains(clean) || label.contains(clean)) && pm.getLaunchIntentForPackage(pkg) != null) {
+                return pkg
+            }
+        }
+        return null
+    }
+
     private fun handleNavigationUri(uri: Uri): Boolean {
         val rawUrl = uri.toString().trim()
         val scheme = uri.scheme?.lowercase().orEmpty()
@@ -563,10 +797,6 @@ class CardPurchaseOverlay(
 
         if ((scheme == "http" || scheme == "https") && host in INTERNAL_HOSTS) {
             return false
-        }
-
-        if (scheme == "intent") {
-            return openIntentUriWithFallbacks(rawUrl)
         }
 
         if (scheme == "tel") {
@@ -580,34 +810,65 @@ class CardPurchaseOverlay(
                 || showLinkError("لا يوجد تطبيق مثبت لفتح هذا الرابط")
         }
 
-        if (scheme == "market") {
+        if (scheme == "intent") {
+            return openIntentUriWithFallbacks(rawUrl)
+        }
+
+        val hint = recentWalletHint()
+
+        // Intercept Play Store app links (market://details?id=... or https://play.google.com/store/apps/details?id=...)
+        // and launch the installed wallet app directly first before ever falling back to Play Store.
+        if (scheme == "market" || (host == "play.google.com" && uri.path?.startsWith("/store/apps/details") == true)) {
+            val pkg = uri.getQueryParameter("id")?.trim()
+            val spec = matchWalletSpec(pkg, rawUrl, hint)
+            if (launchWalletDirectlyOrStore(spec, pkg)) {
+                return true
+            }
             if (tryStartActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) {
                 return true
             }
-            val pkg = uri.getQueryParameter("id")
-            if (!pkg.isNullOrBlank()) {
-                return openPlayStoreFallback(pkg)
-            }
-            return showLinkError("تعذر فتح المتجر على هذا الجهاز")
+            return showLinkError("تطبيق المحفظة غير مثبت على جهازك حالياً")
         }
 
-        // Standard external https:// or custom app schemes (jaib://, jawali://, whatsapp://, etc.)
+        // Intercept search engine URLs (e.g. google.com/search?q=... or play.google.com/store/search?q=...)
+        // so tapping «نسخ وفتح» NEVER sends the user to Google Search when a wallet app is targeted!
+        if (isSearchEngineUrl(uri)) {
+            val q = uri.getQueryParameter("q").orEmpty()
+            val spec = matchWalletSpec(q, rawUrl, hint)
+            if (spec != null) {
+                return launchWalletDirectlyOrStore(spec, null)
+            }
+            return showLinkError("تطبيق المحفظة غير مثبت على جهازك حالياً")
+        }
+
+        // If this is a custom scheme or URL matching a known wallet, try launching the real app directly first
+        val walletSpec = matchWalletSpec(scheme, host, rawUrl, hint)
+        if (scheme.isNotBlank() && scheme != "http" && scheme != "https") {
+            if (tryStartActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) {
+                return true
+            }
+            if (walletSpec != null) {
+                return launchWalletDirectlyOrStore(walletSpec, null)
+            }
+            val dynamicPkg = findInstalledPackageByToken(scheme)
+            if (!dynamicPkg.isNullOrBlank() && tryLaunchPackage(dynamicPkg)) {
+                return true
+            }
+            return showLinkError("تطبيق المحفظة غير مثبت على جهازك حالياً")
+        }
+
+        // For external https:// wallet links (or wallet web fallback), check if the wallet app itself is installed first
+        if (walletSpec != null && walletSpec.key != "whatsapp") {
+            if (launchWalletDirectlyOrStore(walletSpec, null)) {
+                return true
+            }
+        }
+
+        // Standard external https:// links (e.g. WhatsApp wa.me)
         if (tryStartActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) {
             return true
         }
 
-        // If a custom wallet scheme isn't registered as browsable, launch its app package directly
-        if (scheme.isNotBlank() && scheme != "http" && scheme != "https") {
-            if (tryLaunchWalletByKey(scheme)) return true
-            if (host.isNotBlank() && tryLaunchWalletByKey(host)) return true
-            val firstPkg = KNOWN_WALLET_PACKAGES[scheme]?.firstOrNull()
-                ?: KNOWN_WALLET_PACKAGES[host]?.firstOrNull()
-            if (!firstPkg.isNullOrBlank() && openPlayStoreFallback(firstPkg)) {
-                return true
-            }
-        }
-
-        // Fallback: chooser for external web links
         if (scheme == "http" || scheme == "https") {
             val chooser = Intent.createChooser(
                 Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -633,19 +894,34 @@ class CardPurchaseOverlay(
         val fallbackUrl = parsed?.getStringExtra("browser_fallback_url")?.takeIf { it.isNotBlank() }
             ?: extractIntentToken(rawUrl, "S.browser_fallback_url")?.let { Uri.decode(it) }
         val innerScheme = extractIntentToken(rawUrl, "scheme")?.lowercase()
+        val hint = recentWalletHint()
+        val spec = matchWalletSpec(pkg, innerScheme, rawUrl, fallbackUrl, hint)
 
-        // 1. Try the parsed intent directly
-        if (parsed != null && tryStartActivity(parsed)) {
-            return true
-        }
-
-        // 2. Try launching the target wallet app directly via its Launcher Activity
+        // 1. Try launching the explicit target package directly via Launcher Activity
         if (!pkg.isNullOrBlank() && tryLaunchPackage(pkg)) {
             return true
         }
 
-        // 3. Try opening the inner scheme directly (with or without explicit package)
-        if (!innerScheme.isNullOrBlank() && innerScheme != "intent") {
+        // 2. Try verified package aliases & installed app discovery for the matched wallet
+        if (spec != null) {
+            for (candidate in spec.packageCandidates) {
+                if (candidate != pkg && tryLaunchPackage(candidate)) {
+                    return true
+                }
+            }
+            val dynamicPkg = findInstalledWalletPackage(spec)
+            if (!dynamicPkg.isNullOrBlank() && tryLaunchPackage(dynamicPkg)) {
+                return true
+            }
+        }
+
+        // 3. Try the parsed intent directly
+        if (parsed != null && tryStartActivity(parsed)) {
+            return true
+        }
+
+        // 4. Try opening the inner scheme directly (with or without explicit package)
+        if (!innerScheme.isNullOrBlank() && innerScheme != "intent" && innerScheme != "http" && innerScheme != "https") {
             val schemeTarget = buildInnerSchemeUri(rawUrl, innerScheme)
             if (!pkg.isNullOrBlank()) {
                 val scoped = Intent(Intent.ACTION_VIEW, schemeTarget).apply {
@@ -657,37 +933,23 @@ class CardPurchaseOverlay(
             if (tryStartActivity(Intent(Intent.ACTION_VIEW, schemeTarget).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) {
                 return true
             }
-            if (tryLaunchWalletByKey(innerScheme)) {
-                return true
-            }
         }
 
-        // 4. Try matching known Yemeni wallet package aliases if package/host hints at one
-        if (!pkg.isNullOrBlank()) {
-            val lowerPkg = pkg.lowercase()
-            for ((key, candidates) in KNOWN_WALLET_PACKAGES) {
-                if (lowerPkg.contains(key)) {
-                    for (candidate in candidates) {
-                        if (candidate != pkg && tryLaunchPackage(candidate)) {
-                            return true
-                        }
-                    }
-                }
-            }
+        // 5. Open Google Play Store page for the real wallet package (NEVER redirect to Google Search!)
+        val storePkg = spec?.primaryPackage ?: pkg
+        if (!storePkg.isNullOrBlank() && openPlayStoreFallback(storePkg)) {
+            Toast.makeText(activity, "تطبيق المحفظة غير مثبت؛ تم فتح صفحة التطبيق في المتجر", Toast.LENGTH_SHORT).show()
+            return true
         }
 
-        // 5. Try S.browser_fallback_url if provided by the page
+        // 6. Only use S.browser_fallback_url if it is NOT a search engine URL
         if (!fallbackUrl.isNullOrBlank()) {
             val fbUri = runCatching { Uri.parse(fallbackUrl) }.getOrNull()
-            if (fbUri != null && tryStartActivity(Intent(Intent.ACTION_VIEW, fbUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) {
+            if (fbUri != null && !isSearchEngineUrl(fbUri) &&
+                tryStartActivity(Intent(Intent.ACTION_VIEW, fbUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            ) {
                 return true
             }
-        }
-
-        // 6. If the app package is known but not installed on this device, open Google Play Store
-        if (!pkg.isNullOrBlank() && openPlayStoreFallback(pkg)) {
-            Toast.makeText(activity, "تطبيق المحفظة غير مثبت؛ تم فتح المتجر لتثبيته", Toast.LENGTH_SHORT).show()
-            return true
         }
 
         Log.w("AlkamelNet", "All fallbacks failed for intent URI: $rawUrl")
@@ -700,17 +962,6 @@ class CardPurchaseOverlay(
         }.getOrNull() ?: return false
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return tryStartActivity(launchIntent)
-    }
-
-    private fun tryLaunchWalletByKey(key: String): Boolean {
-        val clean = key.lowercase().trim()
-        val candidates = KNOWN_WALLET_PACKAGES[clean]
-            ?: KNOWN_WALLET_PACKAGES.entries.firstOrNull { clean.contains(it.key) }?.value
-            ?: return false
-        for (pkg in candidates) {
-            if (tryLaunchPackage(pkg)) return true
-        }
-        return false
     }
 
     private fun openPlayStoreFallback(packageName: String): Boolean {
@@ -783,6 +1034,7 @@ class CardPurchaseOverlay(
         hideError()
         showLoading(true)
         hadMainFrameError = false
+        hasLoadedSuccessfully = false
         val target = lastLoadedUrl.ifBlank { CARD_PURCHASE_URL }
         cardWeb?.loadUrl(target)
     }

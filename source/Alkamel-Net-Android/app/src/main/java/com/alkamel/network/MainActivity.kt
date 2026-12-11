@@ -79,7 +79,7 @@ class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var loading: LinearLayout
     private lateinit var errorPanel: LinearLayout
-    private val io = Executors.newSingleThreadExecutor()
+    private val io = Executors.newFixedThreadPool(4)
     private val homeUrl = "https://appassets.androidplatform.net/assets/home.html"
     private val assetLoader by lazy {
         WebViewAssetLoader.Builder()
@@ -130,6 +130,8 @@ class MainActivity : Activity() {
         if (::loading.isInitialized) loading.visibility = View.GONE
     }
     @Volatile private var backgroundedAtMs: Long = 0L
+    @Volatile private var wasStoppedInBackground: Boolean = false
+    @Volatile private var suppressNextBackgroundReset: Boolean = false
     private val allowedHosts = setOf("k.com", "k.net", "www.k.net", "30.30.30.30", "30.10.10.10", "10.10.10.10")
     private lateinit var downloadHelper: DirectDownloadHelper
     private lateinit var cardPurchaseOverlay: CardPurchaseOverlay
@@ -439,30 +441,43 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION")
                 override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
                     super.onReceivedError(view, errorCode, description, failingUrl)
+                    if (!urlIsLocal(failingUrl) && (urlIsLocal(view?.url) || view?.url?.startsWith("data:") == true)) {
+                        return
+                    }
                     if (failingUrl == view?.url) {
                         Log.e("AlkamelNet", "Load error $errorCode: $description ($failingUrl)")
                         if (urlIsLocal(failingUrl)) loadHomeFallback(description ?: "خطأ غير معروف")
-                        else { showLoading(false); showError("تعذر تحميل الصفحة: ${description ?: "خطأ غير معروف"}") }
+                        else { showLoading(false); showError("تعذر تحميل الصفحة المطلوبة. تحقق من الاتصال بشبكة الكامل.") }
                     }
                 }
 
                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                     super.onReceivedError(view, request, error)
                     if (request?.isForMainFrame == true) {
+                        if (request.url?.host != "appassets.androidplatform.net" &&
+                            (urlIsLocal(view?.url) || view?.url?.startsWith("data:") == true)
+                        ) {
+                            return
+                        }
                         val description = error?.description?.toString() ?: "تعذر تحميل الصفحة"
                         Log.e("AlkamelNet", "Main frame error: $description")
-                        if (request?.url?.host == "appassets.androidplatform.net") loadHomeFallback(description)
-                        else { showLoading(false); showError("تعذر تحميل الصفحة: $description") }
+                        if (request.url?.host == "appassets.androidplatform.net") loadHomeFallback(description)
+                        else { showLoading(false); showError("تعذر تحميل الصفحة المطلوبة. تحقق من الاتصال بشبكة الكامل.") }
                     }
                 }
 
                 override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
                     super.onReceivedHttpError(view, request, errorResponse)
                     if (request?.isForMainFrame == true) {
+                        if (request.url?.host != "appassets.androidplatform.net" &&
+                            (urlIsLocal(view?.url) || view?.url?.startsWith("data:") == true)
+                        ) {
+                            return
+                        }
                         Log.e("AlkamelNet", "HTTP error ${errorResponse?.statusCode} at ${request.url}")
                         val message = "HTTP ${errorResponse?.statusCode ?: "?"}"
                         if (request.url.host == "appassets.androidplatform.net") loadHomeFallback(message)
-                        else { showLoading(false); showError("تعذر فتح الصفحة ($message).") }
+                        else { showLoading(false); showError("تعذر فتح الصفحة المطلوبة ($message).") }
                     }
                 }
             }
@@ -549,42 +564,11 @@ class MainActivity : Activity() {
         // Initialize the hidden portal WebView only when a subscriber changes a setting.
         // Avoid loading a second k.com page during normal app startup.
 
-        // Restore the exact WebView page and navigation state after Android recreates
-        // this Activity (including a short app switch). Fall back to the bundled home
-        // only on genuine cold start.
+        // Always reopen the Home screen cleanly and refresh data on recreation or launch.
         if (savedInstanceState != null) {
-            currentPageId = savedInstanceState.getString(STATE_ACTIVE_PAGE, "home").orEmpty().ifBlank { "home" }
-            val savedUrl = savedInstanceState.getString(STATE_ACTIVE_URL).orEmpty()
-            val savedCardOpen = savedInstanceState.getBoolean(STATE_CARD_OPEN, false)
-            val savedCardUrl = savedInstanceState.getString(STATE_CARD_URL).orEmpty().ifBlank { CardPurchaseOverlay.CARD_PURCHASE_URL }
-            val savedHdOpen = savedInstanceState.getBoolean(STATE_HD_OPEN, false)
-            val savedHdVolume = savedInstanceState.getInt(STATE_HD_VOLUME, 100)
-            val savedCompetitionOpen = savedInstanceState.getBoolean(STATE_COMPETITION_OPEN, false)
-            val savedCompetitionUrl = savedInstanceState.getString(STATE_COMPETITION_URL).orEmpty().ifBlank { CompetitionOverlay.COMPETITION_URL }
-            val savedCompetitionDraft = savedInstanceState.getString(STATE_COMPETITION_DRAFT).orEmpty()
-            verifyPrivateNetworkAccess(showLoader = false)
-            if (isExternalServiceUrl(savedUrl) || isLiveCompetitionPage(savedUrl)) {
-                lastLoadedWebUrl = savedUrl
-                if (urlIsLocal(savedUrl) || isLiveCompetitionPage(savedUrl)) {
-                    web.addJavascriptInterface(Bridge(), "AndroidBridge")
-                }
-                val restored = runCatching { web.restoreState(savedInstanceState)?.currentItem != null }.getOrDefault(false)
-                if (!restored || web.url.isNullOrBlank()) {
-                    web.loadUrl(savedUrl)
-                }
-                showLoading(false)
-                hideError()
-                Log.i("AlkamelNet", "Restored previous WebView page after Activity recreation: $savedUrl")
-            } else {
-                pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
-                loadHome()
-                Log.i("AlkamelNet", "Restored active section after Activity recreation: $currentPageId")
-            }
-            when {
-                savedHdOpen -> hdPlayerOverlay.open(HdPlayerOverlay.HD_STREAM_URL, savedHdVolume)
-                savedCompetitionOpen -> competitionOverlay.open(savedCompetitionUrl, savedCompetitionDraft)
-                savedCardOpen -> cardPurchaseOverlay.open(savedCardUrl)
-            }
+            currentPageId = "home"
+            pendingPageAfterHome = null
+            verifyPrivateNetworkAccess(showLoader = false) { loadHome() }
         } else {
             verifyPrivateNetworkAccess(showLoader = true) { loadHome() }
         }
@@ -705,6 +689,7 @@ class MainActivity : Activity() {
 
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            suppressNextBackgroundReset = true
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), notificationPermissionRequest)
         }
     }
@@ -1031,6 +1016,7 @@ class MainActivity : Activity() {
     private fun requestVoiceRoom() {
         runOnUiThread {
             if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                suppressNextBackgroundReset = true
                 requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), voicePermissionRequest)
             } else startVoiceRoom()
         }
@@ -1038,6 +1024,8 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        suppressNextBackgroundReset = false
+        wasStoppedInBackground = false
         if (requestCode == wifiScanPermissionRequest) {
             if (grantResults.size > 1 && grantResults[1] == PackageManager.PERMISSION_GRANTED) {
                 performNearbyWifiScan()
@@ -1318,11 +1306,47 @@ class MainActivity : Activity() {
 
     /**
      * Launch a wallet or other user-selected external app link.
-     * Supports intent:// links, custom wallet URI schemes and verified web app links.
+     * Launches the real installed wallet application directly (never Google Search)
+     * and falls back to its Google Play Store page only if not installed.
      */
     private fun openExternalAppLink(uri: Uri) {
         try {
             val raw = uri.toString()
+            val lowerRaw = raw.lowercase(java.util.Locale.ROOT)
+            val host = uri.host.orEmpty().lowercase(java.util.Locale.ROOT)
+            val path = uri.path.orEmpty().lowercase(java.util.Locale.ROOT)
+            val matchedSpec = CardPurchaseOverlay.WALLET_SPECS.firstOrNull { spec ->
+                spec.packageCandidates.any { lowerRaw.contains(it.lowercase(java.util.Locale.ROOT)) } ||
+                    spec.keywords.any { lowerRaw.contains(it.lowercase(java.util.Locale.ROOT)) }
+            }
+            fun launchPkg(pkg: String): Boolean {
+                val launch = packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                } ?: return false
+                return runCatching { startActivity(launch); true }.getOrDefault(false)
+            }
+            fun openStorePage(pkg: String): Boolean {
+                val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (runCatching { startActivity(market); true }.getOrDefault(false)) return true
+                val play = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                return runCatching { startActivity(play); true }.getOrDefault(false)
+            }
+            fun launchWalletSpec(spec: CardPurchaseOverlay.WalletSpec): Boolean {
+                for (candidate in spec.packageCandidates) {
+                    if (launchPkg(candidate)) return true
+                }
+                val installed = runCatching { packageManager.getInstalledApplications(0) }.getOrDefault(emptyList())
+                for (app in installed) {
+                    val pn = app.packageName.lowercase(java.util.Locale.ROOT)
+                    if (pn == packageName.lowercase(java.util.Locale.ROOT)) continue
+                    val label = runCatching { packageManager.getApplicationLabel(app).toString().lowercase(java.util.Locale.ROOT) }.getOrDefault("")
+                    if (spec.keywords.any { kw -> val k = kw.lowercase(java.util.Locale.ROOT); pn.contains(k) || label.contains(k) }) {
+                        if (launchPkg(app.packageName)) return true
+                    }
+                }
+                return false
+            }
+
             if (uri.scheme.equals("intent", ignoreCase = true)) {
                 val parsed = Intent.parseUri(raw, Intent.URI_INTENT_SCHEME).apply {
                     component = null
@@ -1331,31 +1355,37 @@ class MainActivity : Activity() {
                 }
                 val pkg = parsed.`package`?.takeIf { it.isNotBlank() }
                     ?: Regex("(?:^|;)package=([^;]+)").find(raw)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+                if (!pkg.isNullOrBlank() && launchPkg(pkg)) return
+                if (matchedSpec != null && launchWalletSpec(matchedSpec)) return
                 if (runCatching { startActivity(parsed); true }.getOrDefault(false)) return
-                if (!pkg.isNullOrBlank()) {
-                    val launch = packageManager.getLaunchIntentForPackage(pkg)?.apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    if (launch != null && runCatching { startActivity(launch); true }.getOrDefault(false)) return
-                }
-                val fallback = parsed.getStringExtra("browser_fallback_url")
-                if (!fallback.isNullOrBlank()) {
-                    val fallbackUri = Uri.parse(fallback)
-                    if (fallbackUri.scheme in setOf("http", "https", "market") &&
-                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, fallbackUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)
-                    ) return
-                }
-                if (!pkg.isNullOrBlank()) {
-                    val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    if (runCatching { startActivity(marketIntent); true }.getOrDefault(false)) return
-                    val playIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    if (runCatching { startActivity(playIntent); true }.getOrDefault(false)) return
+                val storePkg = pkg ?: matchedSpec?.primaryPackage
+                if (!storePkg.isNullOrBlank() && openStorePage(storePkg)) return
+                Toast.makeText(this, "تطبيق المحفظة غير مثبت على الجهاز", Toast.LENGTH_LONG).show()
+                return
+            }
+
+            val isSearchUrl = (host.contains("google.") && path.startsWith("/search")) ||
+                (host == "play.google.com" && path.contains("/store/search"))
+            if (isSearchUrl) {
+                if (matchedSpec != null) {
+                    if (launchWalletSpec(matchedSpec)) return
+                    if (openStorePage(matchedSpec.primaryPackage)) return
                 }
                 Toast.makeText(this, "تطبيق المحفظة غير مثبت على الجهاز", Toast.LENGTH_LONG).show()
                 return
             }
+
+            val playId = uri.getQueryParameter("id")?.trim()?.takeIf { it.contains('.') }
+            if (!playId.isNullOrBlank()) {
+                if (launchPkg(playId)) return
+                if (matchedSpec != null && launchWalletSpec(matchedSpec)) return
+                if (openStorePage(playId)) return
+            }
+            if (matchedSpec != null && launchWalletSpec(matchedSpec)) return
+
             val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (runCatching { startActivity(intent); true }.getOrDefault(false)) return
+            if (matchedSpec != null && openStorePage(matchedSpec.primaryPackage)) return
             Toast.makeText(this, "تطبيق المحفظة غير مثبت أو لا يدعم رابط الفتح", Toast.LENGTH_LONG).show()
         } catch (e: ActivityNotFoundException) {
             Toast.makeText(this, "لا يوجد تطبيق مناسب لفتح رابط المحفظة", Toast.LENGTH_LONG).show()
@@ -1582,6 +1612,7 @@ class MainActivity : Activity() {
 
     private fun requestNearbyWifiScan() {
         if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            suppressNextBackgroundReset = true
             requestPermissions(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_FINE_LOCATION), wifiScanPermissionRequest)
             return
         }
@@ -1827,8 +1858,10 @@ class MainActivity : Activity() {
         val permissionIntent = VpnService.prepare(this)
         if (permissionIntent != null) {
             try {
+                suppressNextBackgroundReset = true
                 startActivityForResult(permissionIntent, appVpnPermissionRequest)
             } catch (e: Exception) {
+                suppressNextBackgroundReset = false
                 Log.e("AlkamelNet", "Unable to request VPN permission", e)
                 web.evaluateJavascript("window.onAppBlockingResult&&window.onAppBlockingResult(false,'تعذر طلب إذن VPN من أندرويد');", null)
             }
@@ -1851,6 +1884,8 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Android API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        suppressNextBackgroundReset = false
+        wasStoppedInBackground = false
         if (requestCode == appVpnPermissionRequest) {
             if (resultCode == RESULT_OK) startAppBlockVpn(pendingBlockedPackages)
             else web.evaluateJavascript("window.onAppBlockingResult&&window.onAppBlockingResult(false,'لم تتم الموافقة على إذن VPN؛ لم يتم حظر التطبيقات');", null)
@@ -2209,15 +2244,15 @@ class MainActivity : Activity() {
             (::hdPlayerOverlay.isInitialized && hdPlayerOverlay.isVisible()) ||
             (::competitionOverlay.isInitialized && competitionOverlay.isVisible())
 
-    private fun closeAllOverlays(except: String? = null) {
+    private fun closeAllOverlays(except: String? = null, notifyClosed: Boolean = true) {
         if (except != "card" && ::cardPurchaseOverlay.isInitialized && cardPurchaseOverlay.isVisible()) {
-            cardPurchaseOverlay.close()
+            cardPurchaseOverlay.close(notifyClosed)
         }
         if (except != "hd" && ::hdPlayerOverlay.isInitialized && hdPlayerOverlay.isVisible()) {
-            hdPlayerOverlay.close()
+            hdPlayerOverlay.close(notifyClosed)
         }
         if (except != "competition" && ::competitionOverlay.isInitialized && competitionOverlay.isVisible()) {
-            competitionOverlay.close()
+            competitionOverlay.close(notifyClosed)
         }
     }
 
@@ -2262,6 +2297,7 @@ class MainActivity : Activity() {
                 checkSelfPermission(android.Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED
             ) {
                 pendingContestSmsDigits = digits
+                suppressNextBackgroundReset = true
                 requestPermissions(arrayOf(android.Manifest.permission.SEND_SMS), smsPermissionRequest)
             } else {
                 dispatchContestSms(digits)
@@ -2361,6 +2397,7 @@ class MainActivity : Activity() {
                 checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
             ) {
                 Toast.makeText(this, "يلزم منح إذن التخزين أولاً لحفظ الملفات", Toast.LENGTH_LONG).show()
+                suppressNextBackgroundReset = true
                 requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), storagePermissionRequest)
                 return
             }
@@ -2393,6 +2430,7 @@ class MainActivity : Activity() {
                 checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
             ) {
                 pendingDownloadRequest = request
+                suppressNextBackgroundReset = true
                 requestPermissions(
                     arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE),
                     storagePermissionRequest
@@ -2409,6 +2447,7 @@ class MainActivity : Activity() {
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             askedDownloadNotificationPermission = true
+            suppressNextBackgroundReset = true
             requestPermissions(
                 arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
                 downloadNotificationPermissionRequest
@@ -2592,41 +2631,38 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onStop() {
+        if (!isChangingConfigurations && !suppressNextBackgroundReset) {
+            wasStoppedInBackground = true
+        }
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         appInForeground = true
+        val pausedFor = if (backgroundedAtMs > 0L) System.currentTimeMillis() - backgroundedAtMs else 0L
+        val shouldReturnHome = (wasStoppedInBackground || pausedFor >= 1500L) && !suppressNextBackgroundReset
+        wasStoppedInBackground = false
+        suppressNextBackgroundReset = false
+        backgroundedAtMs = 0L
         if (::web.isInitialized) {
             web.onResume()
             web.resumeTimers()
             if (hasLoadedContent) {
                 showLoading(false)
             }
-            val pausedFor = if (backgroundedAtMs > 0L) System.currentTimeMillis() - backgroundedAtMs else 0L
             val current = web.url.orEmpty()
-            val overlayOpen = hasAnyOverlayVisible()
-            if (pausedFor >= 2500L && !overlayOpen) {
-                // Preserve the active section or external service on resume instead of
-                // forcing navigation back to the home page.
+            if (shouldReturnHome) {
+                Log.i("AlkamelNet", "Returning to Home screen and refreshing after background (${pausedFor}ms)")
+                closeAllOverlays(notifyClosed = false)
+                currentPageId = "home"
+                pendingPageAfterHome = null
                 verifyPrivateNetworkAccess(showLoader = false) {
-                    if (isExternalServiceUrl(current) || isLiveCompetitionPage(current)) {
-                        showLoading(false)
-                        hideError()
-                    } else if (current.startsWith(homeUrl) || current.startsWith("data:")) {
-                        recoverHomeAfterResume()
-                    } else if (current.isBlank() || current == "about:blank") {
-                        val fallbackUrl = lastLoadedWebUrl
-                        if (isExternalServiceUrl(fallbackUrl) || isLiveCompetitionPage(fallbackUrl)) {
-                            if (urlIsLocal(fallbackUrl) || isLiveCompetitionPage(fallbackUrl)) {
-                                web.addJavascriptInterface(Bridge(), "AndroidBridge")
-                            }
-                            web.loadUrl(fallbackUrl)
-                        } else {
-                            pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
-                            loadHome()
-                        }
+                    if (isExternalServiceUrl(current) || isLiveCompetitionPage(current) || (!current.startsWith(homeUrl) && !current.startsWith("data:"))) {
+                        loadHome()
                     } else {
-                        showLoading(false)
-                        hideError()
+                        recoverHomeAfterResume()
                     }
                 }
                 // The hidden portal WebView can also keep stale sockets/cookies after resume.
@@ -2640,10 +2676,9 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-            } else if (!overlayOpen && !networkAccessBlocked) {
+            } else if (!hasAnyOverlayVisible() && !networkAccessBlocked) {
                 hideError()
             }
-            backgroundedAtMs = 0L
         }
         commandWeb?.onResume()
         if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.onResume()
@@ -2657,7 +2692,7 @@ class MainActivity : Activity() {
 
     /**
      * Verify that the home page JavaScript and click-navigation functions are alive
-     * after returning from background without resetting the currently active section.
+     * after returning from background, show the Home screen, and refresh subscriber data.
      */
     private fun recoverHomeAfterResume() {
         val token = ++resumeRecoveryToken
@@ -2671,21 +2706,23 @@ class MainActivity : Activity() {
                 showLoading(false)
                 hideError()
                 web.evaluateJavascript(
-                    "window.dispatchEvent(new Event('focus'));if(typeof window.appOnResume==='function')window.appOnResume();",
+                    "if(typeof showPage==='function')showPage('home');if(typeof refreshStatus==='function')refreshStatus();window.dispatchEvent(new Event('focus'));if(typeof window.appOnResume==='function')window.appOnResume();",
                     null
                 )
-                Log.i("AlkamelNet", "Home WebView passed resume health check")
+                Log.i("AlkamelNet", "Home WebView passed resume health check and refreshed Home")
             } else {
-                Log.w("AlkamelNet", "Home WebView failed resume health check ($result); reloading active section: $currentPageId")
-                pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
+                Log.w("AlkamelNet", "Home WebView failed resume health check ($result); reloading Home")
+                pendingPageAfterHome = null
+                currentPageId = "home"
                 loadHome()
             }
         }
         mainHandler.postDelayed({
             if (token == resumeRecoveryToken && !callbackReceived) {
                 if (!isFinishing && !isDestroyed) {
-                    Log.e("AlkamelNet", "Home WebView did not answer resume health check; reloading active section")
-                    pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
+                    Log.e("AlkamelNet", "Home WebView did not answer resume health check; reloading Home")
+                    pendingPageAfterHome = null
+                    currentPageId = "home"
                     loadHome()
                 }
             }

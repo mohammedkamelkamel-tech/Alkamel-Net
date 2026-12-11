@@ -310,16 +310,17 @@ class CompetitionOverlay(
         return true
     }
 
-    fun close() {
+    fun close(notifyClosed: Boolean = true) {
         mainHandler.removeCallbacks(hideLoadingTimeout)
         hadMainFrameError = false
         hideSoftKeyboard()
         competitionWeb?.clearFocus()
+        rootView.clearFocus()
         rootView.visibility = View.GONE
         competitionWeb?.stopLoading()
         showLoading(false)
         hideError()
-        onClosed()
+        if (notifyClosed) onClosed()
     }
 
     fun onResume() {
@@ -510,11 +511,16 @@ class CompetitionOverlay(
                     runCatching { CookieManager.getInstance().flush() }
                     updateBackButtonLabel()
                     if (!hadMainFrameError) {
-                        val pageTitle = view?.title?.trim()
-                        if (!pageTitle.isNullOrBlank() && !pageTitle.startsWith("http")) {
-                            titleView.text = pageTitle
+                        val pageTitle = view?.title?.trim().orEmpty()
+                        val looksLikeUrl = pageTitle.startsWith("http", ignoreCase = true) ||
+                            pageTitle.contains("k.net", ignoreCase = true) ||
+                            pageTitle.contains("k.com", ignoreCase = true) ||
+                            pageTitle.contains(".html", ignoreCase = true) ||
+                            pageTitle.contains("://")
+                        titleView.text = if (pageTitle.isNotBlank() && !looksLikeUrl) {
+                            pageTitle
                         } else {
-                            titleView.text = "مسابقة الشبكة"
+                            "مسابقة الشبكة"
                         }
                     }
                 }
