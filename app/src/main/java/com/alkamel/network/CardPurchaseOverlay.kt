@@ -13,6 +13,8 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.util.Log
 import android.util.TypedValue
@@ -59,6 +61,11 @@ class CardPurchaseOverlay(
     private var cardWeb: WebView? = null
     private var lastLoadedUrl: String = CARD_PURCHASE_URL
     private var hadMainFrameError = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val hideLoadingTimeout = Runnable {
+        loadingOverlay.visibility = View.GONE
+        progressBar.visibility = View.GONE
+    }
 
     init {
         rootView = LinearLayout(activity).apply {
@@ -253,12 +260,26 @@ class CardPurchaseOverlay(
 
     fun isVisible(): Boolean = rootView.visibility == View.VISIBLE
 
+    fun currentUrl(): String = cardWeb?.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: lastLoadedUrl
+
     fun open(url: String = CARD_PURCHASE_URL) {
         ensureWebView()
-        lastLoadedUrl = url
+        val targetUrl = url.ifBlank { CARD_PURCHASE_URL }
+        val alreadyLoadedSame = isVisible() &&
+            !hadMainFrameError &&
+            cardWeb?.url == targetUrl &&
+            errorOverlay.visibility != View.VISIBLE
+        lastLoadedUrl = targetUrl
         rootView.visibility = View.VISIBLE
         rootView.bringToFront()
+        cardWeb?.onResume()
+        cardWeb?.resumeTimers()
         updateBackButtonLabel()
+        if (alreadyLoadedSame) {
+            showLoading(false)
+            hideError()
+            return
+        }
 
         if (!hasNetworkConnection()) {
             showError("لا يوجد اتصال بالشبكة حالياً.\nتأكد من تشغيل الواي فاي والاتصال بشبكة الكامل ثم اضغط إعادة المحاولة.")
@@ -268,7 +289,8 @@ class CardPurchaseOverlay(
         hideError()
         showLoading(true)
         hadMainFrameError = false
-        cardWeb?.loadUrl(url)
+        cardWeb?.stopLoading()
+        cardWeb?.loadUrl(targetUrl)
     }
 
     fun handleBack(): Boolean {
@@ -276,6 +298,7 @@ class CardPurchaseOverlay(
         val wv = cardWeb
         if (wv != null && wv.canGoBack()) {
             hideError()
+            showLoading(false)
             wv.goBack()
             updateBackButtonLabel()
             return true
@@ -285,6 +308,8 @@ class CardPurchaseOverlay(
     }
 
     fun close() {
+        mainHandler.removeCallbacks(hideLoadingTimeout)
+        hadMainFrameError = false
         rootView.visibility = View.GONE
         cardWeb?.stopLoading()
         showLoading(false)
@@ -294,6 +319,10 @@ class CardPurchaseOverlay(
 
     fun onResume() {
         cardWeb?.onResume()
+        cardWeb?.resumeTimers()
+        if (isVisible() && cardWeb?.progress == 100) {
+            showLoading(false)
+        }
     }
 
     fun onPause() {
@@ -301,6 +330,7 @@ class CardPurchaseOverlay(
     }
 
     fun destroy() {
+        mainHandler.removeCallbacks(hideLoadingTimeout)
         cardWeb?.apply {
             stopLoading()
             loadUrl("about:blank")
@@ -337,6 +367,7 @@ class CardPurchaseOverlay(
             }
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+                showLoading(false)
                 if (!url.isNullOrBlank()) {
                     onDownloadRequested(
                         DirectDownloadHelper.Request(
@@ -537,11 +568,17 @@ class CardPurchaseOverlay(
     }
 
     private fun showLoading(visible: Boolean) {
+        mainHandler.removeCallbacks(hideLoadingTimeout)
         loadingOverlay.visibility = if (visible) View.VISIBLE else View.GONE
-        if (!visible) progressBar.visibility = View.GONE
+        if (visible) {
+            mainHandler.postDelayed(hideLoadingTimeout, 12000L)
+        } else {
+            progressBar.visibility = View.GONE
+        }
     }
 
     private fun showError(message: String) {
+        mainHandler.removeCallbacks(hideLoadingTimeout)
         loadingOverlay.visibility = View.GONE
         progressBar.visibility = View.GONE
         errorDetailView.text = message

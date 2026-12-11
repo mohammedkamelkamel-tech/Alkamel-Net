@@ -463,7 +463,7 @@ body{background:radial-gradient(ellipse at 50% -12%,#0d4a78 0,transparent 39%),l
 </div>
 <div class="home-utility-row">
 <button class="tile tile-network-test" onclick="showPage('networkTest')"><span>📶</span><b>اختبار اتصالك بالشبكة</b></button>
-<button class="tile tile-support" data-contest-tile="1" onclick="showPage('contest')"><span>🏆</span><div><b>مسابقة الشبكة</b><small>أجب بالأرقام وأرسل SMS</small></div></button>
+<button class="tile tile-support" data-contest-tile="1" onclick="openContestPage()"><span>🏆</span><div><b>مسابقة الشبكة</b><small>أسئلة مباشرة وإرسال SMS</small></div></button>
 </div>
 <button type="button" class="home-card-banner" onclick="openCardPurchase()"><span class="home-card-icon">🛒</span><div><strong>خطوات شراء الكروت</strong><small>عرض دليل الشراء الكامل ونقاط البيع من k.net</small></div><i>فتح ‹</i></button>
 <button class="home-ad-banner" onclick="openAds()"><div><strong>عالم من الخدمات والترفيه</strong><small>اكتشف أحدث ما تقدمه شبكة الكامل</small><i>اكتشف المزيد ‹</i></div><div class="home-ad-art"><img id="homeAdsImage" alt="إعلان شبكة الكامل" hidden><b id="homeAdsFallback">▶</b></div></button>
@@ -503,7 +503,7 @@ body{background:radial-gradient(ellipse at 50% -12%,#0d4a78 0,transparent 39%),l
 <div class="contest-history" id="contestHistory" hidden></div>
 </div>
 </section>
-<section id="support" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">الدعم الفني</h2><div class="support-sections" aria-label="أقسام الدعم الفني"><button type="button" class="support-section-card" onclick="showPage('support1')"><span class="support-section-icon">📊</span><strong>معرفة التطبيقات الأكثر استهلاكاً</strong><small>قراءة الاستهلاك اليومي</small></button><button type="button" class="support-section-card" onclick="showPage('support2')"><span class="support-section-icon">🧰</span><strong>المشاكل والحلول</strong><small>قيد التخصيص لاحقاً</small></button><button type="button" class="support-section-card" onclick="showPage('support3')"><span class="support-section-icon">🛒</span><strong>خطوات شراء الكروت</strong><small>عرض صفحة k.net/Card.html</small></button><button type="button" class="support-section-card" onclick="showPage('support4')"><span class="support-section-icon">🏆</span><strong>مسابقة الشبكة</strong><small>الأسئلة وإرسال الإجابة عبر SMS</small></button><button type="button" class="support-section-card" onclick="showPage('support5')"><span class="support-section-icon">🛡️</span><strong>القسم 5</strong><small>قيد التخصيص لاحقاً</small></button><button type="button" class="support-section-card" onclick="showPage('support6')"><span class="support-section-icon">🌐</span><strong>القسم 6</strong><small>قيد التخصيص لاحقاً</small></button></div></section><section id="support1" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">معرفة التطبيقات الأكثر استهلاكاً</h2><div class="panel support-subpage app-usage-panel"><div class="app-usage-total"><span>إجمالي استهلاك التطبيقات اليوم</span><strong id="appUsageTotal">—</strong><small class="app-usage-disclaimer">هذا الاستهلاك تقريبي إلى حدّ كبير، والهدف منه معرفة التطبيقات التي تستهلك الإنترنت.</small></div><button class="btn" onclick="loadAppNetworkUsage()">تحديث الاستهلاك</button><button class="btn secondary" id="usagePermissionButton" onclick="openAppUsagePermission()" hidden>منح الصلاحية</button><div class="notice" id="appUsageNotice" role="status">اضغط تحديث لقراءة الاستهلاك الفعلي.</div><div id="appUsageList" class="app-usage-list">لم يتم تحميل البيانات بعد.</div></div></section><section id="support2" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">المشاكل والحلول</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🧰</div><h3>المشاكل والحلول</h3><p>هذا القسم جاهز لإضافة وتخصيص الخدمات لاحقاً.</p></div></section><section id="support3" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">خطوات شراء الكروت</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🛒</div><h3>خطوات شراء الكروت</h3><p>اضغط لفتح صفحة خطوات شراء الكروت كاملة داخل التطبيق.</p><button class="btn" onclick="openCardPurchase()">فتح خطوات شراء الكروت</button></div></section><section id="support4" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">مسابقة الشبكة</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🏆</div><h3>مسابقة الشبكة</h3><p>شارك في مسابقة شبكة الكامل وأرسل إجابتك بالأرقام عبر SMS.</p><button class="btn" onclick="showPage('contest')">فتح مسابقة الشبكة</button></div></section><section id="support5" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">القسم 5</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🛡️</div><h3>القسم 5</h3><p>هذا القسم جاهز لإضافة وتخصيص الخدمات لاحقاً.</p></div></section><section id="support6" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">القسم 6</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🌐</span><h3>القسم 6</h3><p>هذا القسم جاهز لإضافة وتخصيص الخدمات لاحقاً.</p></div></section><section id="ads" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">الإعلانات والعروض</h2><div class="panel ads-panel"><div class="ads-slider" id="adsSlider"><div class="ads-loading" id="adsLoading">جارٍ تحميل الإعلانات من الشبكة…</div><img id="adsImage" class="ads-image" alt="إعلان من شبكة الكامل" draggable="false" hidden><button class="ads-arrow prev" id="adsPrev" type="button" aria-label="الصورة السابقة" hidden>‹</button><button class="ads-arrow next" id="adsNext" type="button" aria-label="الصورة التالية" hidden>›</button></div><div class="ads-footer"><span id="adsCounter">—</span><div id="adsDots" class="ads-dots" aria-label="اختيار الإعلان"></div></div><div class="notice" id="adsNotice" role="status" aria-live="polite"></div></div></section>
+<section id="support" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">الدعم الفني</h2><div class="support-sections" aria-label="أقسام الدعم الفني"><button type="button" class="support-section-card" onclick="showPage('support1')"><span class="support-section-icon">📊</span><strong>معرفة التطبيقات الأكثر استهلاكاً</strong><small>قراءة الاستهلاك اليومي</small></button><button type="button" class="support-section-card" onclick="showPage('support2')"><span class="support-section-icon">🧰</span><strong>المشاكل والحلول</strong><small>قيد التخصيص لاحقاً</small></button><button type="button" class="support-section-card" onclick="showPage('support3')"><span class="support-section-icon">🛒</span><strong>خطوات شراء الكروت</strong><small>عرض صفحة k.net/Card.html</small></button><button type="button" class="support-section-card" onclick="showPage('support4')"><span class="support-section-icon">🏆</span><strong>مسابقة الشبكة</strong><small>الأسئلة وإرسال الإجابة عبر SMS</small></button><button type="button" class="support-section-card" onclick="showPage('support5')"><span class="support-section-icon">🛡️</span><strong>القسم 5</strong><small>قيد التخصيص لاحقاً</small></button><button type="button" class="support-section-card" onclick="showPage('support6')"><span class="support-section-icon">🌐</span><strong>القسم 6</strong><small>قيد التخصيص لاحقاً</small></button></div></section><section id="support1" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">معرفة التطبيقات الأكثر استهلاكاً</h2><div class="panel support-subpage app-usage-panel"><div class="app-usage-total"><span>إجمالي استهلاك التطبيقات اليوم</span><strong id="appUsageTotal">—</strong><small class="app-usage-disclaimer">هذا الاستهلاك تقريبي إلى حدّ كبير، والهدف منه معرفة التطبيقات التي تستهلك الإنترنت.</small></div><button class="btn" onclick="loadAppNetworkUsage()">تحديث الاستهلاك</button><button class="btn secondary" id="usagePermissionButton" onclick="openAppUsagePermission()" hidden>منح الصلاحية</button><div class="notice" id="appUsageNotice" role="status">اضغط تحديث لقراءة الاستهلاك الفعلي.</div><div id="appUsageList" class="app-usage-list">لم يتم تحميل البيانات بعد.</div></div></section><section id="support2" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">المشاكل والحلول</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🧰</div><h3>المشاكل والحلول</h3><p>هذا القسم جاهز لإضافة وتخصيص الخدمات لاحقاً.</p></div></section><section id="support3" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">خطوات شراء الكروت</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🛒</div><h3>خطوات شراء الكروت</h3><p>اضغط لفتح صفحة خطوات شراء الكروت كاملة داخل التطبيق.</p><button class="btn" onclick="openCardPurchase()">فتح خطوات شراء الكروت</button></div></section><section id="support4" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">مسابقة الشبكة</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🏆</div><h3>مسابقة الشبكة</h3><p>شارك في مسابقة شبكة الكامل المباشرة وأرسل إجابتك بالأرقام عبر SMS.</p><button class="btn" onclick="openContestPage()">فتح مسابقة الشبكة</button></div></section><section id="support5" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">القسم 5</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🛡️</div><h3>القسم 5</h3><p>هذا القسم جاهز لإضافة وتخصيص الخدمات لاحقاً.</p></div></section><section id="support6" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">القسم 6</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🌐</span><h3>القسم 6</h3><p>هذا القسم جاهز لإضافة وتخصيص الخدمات لاحقاً.</p></div></section><section id="ads" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">الإعلانات والعروض</h2><div class="panel ads-panel"><div class="ads-slider" id="adsSlider"><div class="ads-loading" id="adsLoading">جارٍ تحميل الإعلانات من الشبكة…</div><img id="adsImage" class="ads-image" alt="إعلان من شبكة الكامل" draggable="false" hidden><button class="ads-arrow prev" id="adsPrev" type="button" aria-label="الصورة السابقة" hidden>‹</button><button class="ads-arrow next" id="adsNext" type="button" aria-label="الصورة التالية" hidden>›</button></div><div class="ads-footer"><span id="adsCounter">—</span><div id="adsDots" class="ads-dots" aria-label="اختيار الإعلان"></div></div><div class="notice" id="adsNotice" role="status" aria-live="polite"></div></div></section>
 <section id="query" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">بيانات المشترك</h2><div class="panel"><div class="row"><span class="key">رقم الكرت</span><b class="val" id="username">—</b></div><div class="row"><span class="key">حالة الاتصال</span><b class="val" id="status">—</b></div><div class="row"><span class="key">سرعة الكرت</span><b class="val" id="spes">—</b></div><div class="row"><span class="key">الوقت المتبقي</span><b class="val" id="timeleft">—</b></div><div class="row"><span class="key">مدة الاتصال</span><b class="val" id="uptime">—</b></div><div class="row"><span class="key">الرصيد المتبقي</span><b class="val" id="remain">—</b></div><div class="kvgrid"><div class="kv"><small>حجم التحميل</small><b id="download">—</b></div><div class="kv"><small>حجم الرفع</small><b id="upload">—</b></div></div><button class="btn" onclick="refreshStatus()">↻ تحديث البيانات</button><button class="btn secondary" style="margin-top:12px" onclick="logout()"><span>↪ تسجيل الخروج</span></button><div class="notice query-refresh-notice" id="queryNotice" role="status" aria-live="polite">سيتم عرض حالة آخر تحديث هنا.</div></div></section>
 <section id="speed" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">سرعة الكرت الحالية</h2><div class="panel"><div class="key">السرعة الحالية</div><div class="val" id="currentSpeed">يتم جلبها من بيانات الحساب…</div><div class="key" style="margin-top:18px">اختر السرعة المطلوبة</div><div id="speedOptions"></div><div class="notice" id="speedNotice">اختر السرعة وسيتم تطبيقها مباشرة.</div></div></section>
 <section id="networkTest" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">اختبار اتصالك بشبكة</h2><div class="panel"><div class="key">سرعة الباقة المحددة في حسابك</div><div class="val" id="networkPlanSpeed">سيتم جلبها من بيانات الحساب</div><button class="btn" id="networkTestButton" onclick="startNetworkTest()">▶ بدء اختبار الاتصال</button><div class="notice" id="networkTestNotice" role="status" aria-live="polite">سيتم قياس سرعة التنزيل وزمن الاستجابة وفحص إشارة الواي فاي.</div></div><div class="panel"><h3 style="margin:0 0 12px">نتائج الاتصال</h3><div class="kvgrid"><div class="kv"><small>حالة اتصال الواي فاي</small><b id="networkLink">—</b></div><div class="kv"><small>شبكة الواي فاي الحالية</small><b id="networkSsid">—</b></div><div class="kv"><small>قوة الإشارة</small><b id="networkSignal">—</b></div><div class="kv"><small>زمن الاستجابة إلى Google</small><b id="networkPing">—</b></div><div class="kv"><small>سرعة التنزيل الفعلية</small><b id="networkDownload">—</b></div></div><div class="row"><span class="key">مقارنة سرعة الباقة</span><b class="val" id="networkPlanResult">لم يبدأ الاختبار</b></div></div><div class="panel"><h3 style="margin:0 0 10px">الشبكة المفضلة</h3><div class="network-preferred"><b id="networkPreferred5">!👑 #::A::5G الكامل( غير معروف )</b><small>الشبكة المفضلة دائماً حسب إعداد الشبكة</small></div><div class="network-standard"><b id="networkPreferred2">!🌍2Gالكامل نت( غير معروف )</b><small>شبكة المقارنة</small></div><div class="notice">التوصية ثابتة بتفضيل شبكة التاج، أما السرعة وزمن الاستجابة وقوة الإشارة أعلاه فهي قياسات فعلية وقد تختلف حسب التغطية والازدحام.</div></div><div class="panel"><h3 style="margin:0 0 10px">الشبكات اللاسلكية القريبة</h3><p class="key">افحص الشبكات المحيطة وقارن قوة الإشارة والتردد ونوع الحماية.</p><button class="btn" id="wifiScanButton" onclick="scanNearbyWifi()">📡 فحص الشبكات القريبة</button><div class="notice" id="wifiScanNotice">قد يطلب Android إذن الموقع لعرض أسماء الشبكات القريبة. لن يتم الاتصال بأي شبكة تلقائياً.</div><div id="wifiNetworkList" class="wifi-network-list"></div></div></section>
@@ -736,16 +736,147 @@ wrap('updateChatPeerCount',()=>{const src=el('chatPeers'),dst=el('homeChatPeers'
 wrap('renderAds',()=>{const img=el('homeAdsImage'),fallback=el('homeAdsFallback'),src=el('adsImage');if(img&&src&&src.src){img.src=src.src;img.hidden=false;if(fallback)fallback.hidden=true;}});
 window.renderHomeChatPreview();
 window.openCardPurchase=function(){
+  try{el('homeQuickMenu')?.remove();}catch(e){}
+  try{el('privateModalBackdrop')?.classList.remove('show');}catch(e){}
   if(window.AndroidBridge&&typeof AndroidBridge.openCardPurchase==='function')AndroidBridge.openCardPurchase();
   else location.href='http://k.net/Card.html';
 };
-wrap('showPage',id=>{
-  if(id==='contest'&&typeof window.initContestPage==='function')window.initContestPage();
-  if(id==='support3')window.openCardPurchase();
-  if(id==='support4'&&typeof window.showPage==='function')window.showPage('contest');
-});
+
+const ACTIVE_PAGE_KEY='alkamel_active_page_v1';
+const CONTEST_DRAFT_KEY='alkamel_contest_draft_v1';
+const CONTEST_QIDX_KEY='alkamel_contest_qidx_v1';
+let networkTestStartedAt=0,wifiScanStartedAt=0,chatJoinStartedAt=0,adsLoadStartedAt=0;
+
+function dismissTransientUi(){
+  try{el('homeQuickMenu')?.remove();}catch(e){}
+  try{el('privateModalBackdrop')?.classList.remove('show');}catch(e){}
+}
+function notifyNativeActivePage(pageId){
+  try{sessionStorage.setItem(ACTIVE_PAGE_KEY,pageId);}catch(e){}
+  try{
+    if(window.AndroidBridge&&typeof AndroidBridge.onActivePageChanged==='function'){
+      AndroidBridge.onActivePageChanged(String(pageId||'home'));
+    }
+  }catch(e){}
+}
+function resetStuckSectionControls(pageId){
+  const now=Date.now();
+  try{
+    if(pageId==='contest'){
+      const btn=el('contestSendButton');
+      if(btn&&btn.disabled)btn.disabled=false;
+    }
+    if(pageId==='networkTest'){
+      const tb=el('networkTestButton');
+      if(tb&&tb.disabled&&(!networkTestStartedAt||now-networkTestStartedAt>25000)){
+        tb.disabled=false;
+        tb.textContent='▶ بدء اختبار الاتصال';
+      }
+      const wb=el('wifiScanButton');
+      if(wb&&wb.disabled&&(!wifiScanStartedAt||now-wifiScanStartedAt>15000)){
+        wb.disabled=false;
+        wb.textContent='📡 فحص الشبكات القريبة';
+      }
+    }
+    if(pageId==='chat'){
+      const jb=el('joinChatButton');
+      if(jb&&jb.disabled&&(!chatJoinStartedAt||now-chatJoinStartedAt>10000)){
+        if(typeof window.setChatJoinPending==='function')window.setChatJoinPending(false,'');
+        else{jb.disabled=false;jb.textContent='دخول الدردشة';}
+      }
+    }
+  }catch(e){}
+}
+
+window.showPage=function(rawId){
+  dismissTransientUi();
+  if(rawId==='support3'){
+    window.openCardPurchase();
+    return;
+  }
+  if(rawId==='support4'||rawId==='contest'){
+    if(window.AndroidBridge&&typeof AndroidBridge.openCompetition==='function'){
+      AndroidBridge.openCompetition();
+      return;
+    }
+  }
+  const id=rawId==='support4'?'contest':rawId;
+  const target=el(id);
+  if(!target||!target.classList.contains('page'))return;
+
+  const navPage=(id==='chatRoom'||id==='privateChat')?'chat':id;
+  document.querySelectorAll('#bottomNav [data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===navPage));
+  const homeNavBtns=document.querySelectorAll('#homeBottomNav button');
+  if(homeNavBtns.length>=4){
+    homeNavBtns[0].classList.toggle('active',id==='home');
+    homeNavBtns[1].classList.toggle('active',navPage==='chat');
+    homeNavBtns[2].classList.toggle('active',id==='chatRoom');
+    homeNavBtns[3].classList.toggle('active',id==='query');
+  }
+
+  const wasAlreadyActive=target.classList.contains('active');
+  document.querySelectorAll('.page.active').forEach(p=>{if(p!==target)p.classList.remove('active');});
+  target.classList.add('active');
+  if(!wasAlreadyActive){
+    try{window.scrollTo(0,0);}catch(e){}
+  }
+
+  notifyNativeActivePage(id);
+  resetStuckSectionControls(id);
+
+  try{if(id==='query'&&typeof window.refreshStatus==='function')window.refreshStatus();}catch(e){console.error('query refresh error',e);}
+  try{if(id==='speed'&&typeof window.renderSpeeds==='function')window.renderSpeeds();}catch(e){console.error('speed render error',e);}
+  try{if(id==='networkTest'&&typeof window.renderNetworkPlan==='function')window.renderNetworkPlan();}catch(e){console.error('networkTest render error',e);}
+  try{
+    if(id==='ads'&&typeof window.loadAds==='function'){
+      const now=Date.now();
+      const forceReload=!!(adsLoadStartedAt&&now-adsLoadStartedAt>12000&&el('adsImage')?.hidden);
+      if(forceReload)adsLoadStartedAt=now;
+      window.loadAds(forceReload);
+    }
+  }catch(e){console.error('ads load error',e);}
+  try{if(id==='contest'&&typeof window.initContestPage==='function')window.initContestPage();}catch(e){console.error('contest init error',e);}
+  try{
+    if(id==='support1'&&typeof window.loadAppNetworkUsage==='function'){
+      const list=el('appUsageList');
+      if(list&&(!list.children.length||list.textContent.includes('لم يتم تحميل')))window.loadAppNetworkUsage();
+    }
+  }catch(e){console.error('support1 usage error',e);}
+};
+
+wrap('startNetworkTest',()=>{networkTestStartedAt=Date.now();});
+wrap('onNetworkTestResult',()=>{networkTestStartedAt=0;});
+wrap('scanNearbyWifi',()=>{wifiScanStartedAt=Date.now();});
+wrap('onNearbyWifiResult',()=>{wifiScanStartedAt=0;});
+wrap('joinChat',()=>{chatJoinStartedAt=Date.now();});
+wrap('onChatState',()=>{chatJoinStartedAt=0;});
+wrap('loadAds',()=>{adsLoadStartedAt=Date.now();});
+wrap('go',()=>{dismissTransientUi();});
+wrap('openHd',()=>{dismissTransientUi();});
+
+const origAppOnResume=window.appOnResume;
+window.appOnResume=function(){
+  try{
+    dismissTransientUi();
+    const active=document.querySelector('.page.active');
+    const activeId=active?.id||'home';
+    notifyNativeActivePage(activeId);
+    resetStuckSectionControls(activeId);
+    if(typeof origAppOnResume==='function')origAppOnResume();
+  }catch(e){console.error('Resume recovery failed',e);}
+};
 
 const CONTEST_PHONE='772072056';
+const LIVE_CONTEST_URL='http://k.net/competition.html';
+function openContestPage(){
+  dismissTransientUi();
+  if(window.AndroidBridge&&typeof AndroidBridge.openCompetition==='function'){
+    AndroidBridge.openCompetition();
+    return;
+  }
+  showPage('contest');
+}
+window.openContestPage=openContestPage;
 const DEFAULT_CONTEST_QUESTIONS=[
   {category:'سؤال المسابقة اليومي',question:'أدخل رقم الإجابة الصحيح لسؤال مسابقة شبكة الكامل المعلن اليوم (مثال: 1996).',hint:'اكتب الأرقام فقط؛ سيضيف التطبيق الحرف «ج» تلقائياً قبل الإرسال إلى 772072056.'},
   {category:'معلومات تقنية',question:'في أي عام تأسست شركة جوجل (Google)؟',hint:'أدخل السنة الميلادية المكونة من 4 أرقام فقط.'},
@@ -755,6 +886,10 @@ const DEFAULT_CONTEST_QUESTIONS=[
 ];
 let contestQuestions=DEFAULT_CONTEST_QUESTIONS.slice();
 let contestIndex=0;
+try{
+  const savedIdx=Number(sessionStorage.getItem(CONTEST_QIDX_KEY));
+  if(Number.isInteger(savedIdx)&&savedIdx>=0&&savedIdx<contestQuestions.length)contestIndex=savedIdx;
+}catch(e){}
 let contestRemoteTried=false;
 let contestInputBound=false;
 
@@ -769,6 +904,7 @@ function updateContestSmsPreview(){
   if(!input||!preview)return;
   const digits=normalizeContestDigits(input.value);
   preview.textContent=digits?('ج'+digits):'ج----';
+  try{sessionStorage.setItem(CONTEST_DRAFT_KEY,digits);}catch(e){}
 }
 function setContestNotice(message,state){
   const n=el('contestNotice');
@@ -793,6 +929,7 @@ function renderContestQuestion(){
   if(!contestQuestions.length)contestQuestions=DEFAULT_CONTEST_QUESTIONS.slice();
   if(contestIndex<0)contestIndex=0;
   if(contestIndex>=contestQuestions.length)contestIndex=contestQuestions.length-1;
+  try{sessionStorage.setItem(CONTEST_QIDX_KEY,String(contestIndex));}catch(e){}
   const q=contestQuestions[contestIndex];
   const counter=el('contestCounter'),cat=el('contestCategory'),txt=el('contestQuestionText'),hint=el('contestQuestionHint'),dots=el('contestDots');
   if(counter)counter.textContent='السؤال '+(contestIndex+1)+' من '+contestQuestions.length;
@@ -824,6 +961,10 @@ function bindContestInput(){
   const input=el('contestAnswerInput'),hint=el('contestInputHint');
   if(!input)return;
   contestInputBound=true;
+  try{
+    const savedDraft=normalizeContestDigits(sessionStorage.getItem(CONTEST_DRAFT_KEY)||'');
+    if(savedDraft&&!input.value)input.value=savedDraft;
+  }catch(e){}
   input.addEventListener('keydown',e=>{
     if(e.ctrlKey||e.metaKey||e.altKey)return;
     const allowed=['Backspace','Delete','ArrowLeft','ArrowRight','Tab','Home','End'];
@@ -866,7 +1007,7 @@ window.initContestPage=function(){
     fetch('http://k.net/contest.json',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(data=>{
       if(Array.isArray(data)&&data.length&&data[0]&&data[0].question){
         contestQuestions=data.map(item=>({category:item.category||'مسابقة الشبكة',question:String(item.question||''),hint:String(item.hint||'أدخل الإجابة بالأرقام فقط.')})).filter(i=>i.question);
-        contestIndex=0;
+        if(contestIndex>=contestQuestions.length)contestIndex=0;
         renderContestQuestion();
       }
     }).catch(()=>{});
@@ -889,6 +1030,7 @@ window.submitContestAnswer=function(){
   if(window.AndroidBridge&&typeof AndroidBridge.sendContestSms==='function'){
     if(btn)btn.disabled=true;
     setContestNotice('جارٍ تجهيز إرسال الرسالة ('+smsBody+') إلى '+CONTEST_PHONE+'…','sending');
+    setTimeout(()=>{if(btn&&btn.disabled)btn.disabled=false;},15000);
     try{
       AndroidBridge.sendContestSms(digits);
     }catch(e){
@@ -905,6 +1047,7 @@ window.onContestSmsResult=function(status,message,smsBody){
   const text=message||'اكتملت عملية الإرسال.';
   if(status==='sent'){
     setContestNotice(text,'sent');
+    try{sessionStorage.removeItem(CONTEST_DRAFT_KEY);}catch(e){}
     try{
       const time=new Date().toLocaleTimeString('ar-YE',{hour:'2-digit',minute:'2-digit'});
       localStorage.setItem('alkamel_contest_last',JSON.stringify({body:smsBody||'',time}));
