@@ -323,7 +323,7 @@ class MainActivity : Activity() {
                     // still have the bridge removed.
                     if (urlIsLocal(url) || url?.startsWith("data:") == true) {
                         view?.addJavascriptInterface(Bridge(), "AndroidBridge")
-                    } else {
+                    } else if (!url.isNullOrBlank() && url != "about:blank") {
                         view?.removeJavascriptInterface("AndroidBridge")
                     }
                     // Avoid flashing the full-screen loader for quick local or LAN page transitions.
@@ -449,18 +449,18 @@ class MainActivity : Activity() {
         cardPurchaseOverlay = CardPurchaseOverlay(
             activity = this,
             onDownloadRequested = { request -> handleDirectDownloadRequest(request) },
-            onClosed = { }
+            onClosed = { restoreMainWebInteraction() }
         )
         hdPlayerOverlay = HdPlayerOverlay(
             activity = this,
             onExternalPlayerRequested = { url, pkg -> launchExternalPlayer(url, pkg) },
-            onClosed = { }
+            onClosed = { restoreMainWebInteraction() }
         )
         competitionOverlay = CompetitionOverlay(
             activity = this,
             onDownloadRequested = { request -> handleDirectDownloadRequest(request) },
             onSendContestSms = { digits -> handleContestSmsFromUi(digits) },
-            onClosed = { }
+            onClosed = { restoreMainWebInteraction() }
         )
         downloadBanner = buildDownloadBanner()
 
@@ -1397,13 +1397,19 @@ class MainActivity : Activity() {
             // depending on WebViewAssetLoader for the first document, which can
             // otherwise leave older WebView implementations on a blank screen.
             localFallbackAttempted = true
+            bridgeRecoveryAttempted = false
             web.stopLoading()
+            web.onResume()
+            web.resumeTimers()
+            web.visibility = View.VISIBLE
+            web.isEnabled = true
             // Reattach before every local home load so returning from external
             // lounge/live pages never leaves the JavaScript bridge unavailable.
             web.addJavascriptInterface(Bridge(), "AndroidBridge")
             val html = assets.open("home.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
             lastLoadedWebUrl = homeUrl
             web.loadDataWithBaseURL(homeUrl, html, "text/html", "UTF-8", null)
+            web.requestFocus()
         } catch (e: Exception) {
             Log.e("AlkamelNet", "Embedded home load failed; trying asset URL", e)
             try {
@@ -2297,12 +2303,15 @@ class MainActivity : Activity() {
             return
         }
         val currentUrl = web.url.orEmpty()
+        val effectiveUrl = currentUrl.ifBlank { lastLoadedWebUrl }
         val returnPage = when {
-            currentUrl.startsWith("http://30.30.30.30:8080/tv/") ||
-                currentUrl.startsWith("http://30.10.10.10:88/") ||
-                currentUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
-            currentUrl.startsWith("http://30.30.30.30:8096/") ||
-                currentUrl.startsWith("http://30.10.10.10/") -> "rest"
+            effectiveUrl.startsWith("http://30.30.30.30:8080/tv/") ||
+                effectiveUrl.startsWith("http://30.10.10.10:88/") ||
+                effectiveUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
+            effectiveUrl.startsWith("http://30.30.30.30:8096/") ||
+                effectiveUrl.startsWith("http://30.10.10.10/") -> "rest"
+            effectiveUrl.isNotBlank() && !urlIsLocal(effectiveUrl) && !effectiveUrl.startsWith("data:") ->
+                currentPageId.takeIf { VALID_PAGE_ID_REGEX.matches(it) } ?: "home"
             else -> null
         }
         if (returnPage != null) {
@@ -2315,10 +2324,45 @@ class MainActivity : Activity() {
         // This keeps support sub-pages inside the support menu even when the
         // WebView is serving the bundled page through its data/local fallback URL.
         web.evaluateJavascript(
-            "if(typeof window.appBack==='function'){window.appBack();'handled';}else{'reload';}"
+            "(function(){try{if(typeof window.AndroidBridge!=='object'||typeof window.appBack!=='function')return 'reload';window.appBack();return 'handled';}catch(e){return 'reload';}})()"
         ) { result ->
             if (result == null || result.contains("reload")) {
-                runOnUiThread { if (!isFinishing && !isDestroyed) loadHome() }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        pendingPageAfterHome = "home"
+                        loadHome()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun restoreMainWebInteraction() {
+        if (isFinishing || isDestroyed || !::web.isInitialized) return
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !::web.isInitialized || hasAnyOverlayVisible()) return@runOnUiThread
+            showLoading(false)
+            if (!networkAccessBlocked) hideError()
+            web.visibility = View.VISIBLE
+            web.isEnabled = true
+            web.onResume()
+            web.resumeTimers()
+            web.requestFocus()
+            val cur = web.url.orEmpty()
+            val isHome = cur == homeUrl || cur.startsWith(homeUrl) || cur.startsWith("data:")
+            if (isHome) {
+                web.evaluateJavascript(
+                    "(function(){try{if(typeof window.dismissTransientUi==='function')window.dismissTransientUi();return (typeof window.AndroidBridge==='object'&&typeof window.showPage==='function')?'ok':'reload';}catch(e){return 'reload';}})()"
+                ) { res ->
+                    if (res == null || res.contains("reload")) {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed && !hasAnyOverlayVisible()) {
+                                pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
+                                loadHome()
+                            }
+                        }
+                    }
+                }
             }
         }
     }

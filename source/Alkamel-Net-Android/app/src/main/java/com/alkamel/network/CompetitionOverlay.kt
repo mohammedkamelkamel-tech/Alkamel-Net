@@ -16,16 +16,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
-import android.text.Editable
-import android.text.InputFilter
-import android.text.InputType
-import android.text.TextWatcher
-import android.text.method.DigitsKeyListener
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -36,12 +31,12 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 
 class CompetitionOverlay(
     private val activity: Activity,
@@ -67,23 +62,14 @@ class CompetitionOverlay(
     private val errorOverlay: LinearLayout
     private val errorDetailView: TextView
     private val webContainer: FrameLayout
-    private val answerInput: EditText
-    private val inputHintView: TextView
-    private val smsPreviewView: TextView
-    private val sendSmsButton: Button
-    private val smsStatusView: TextView
 
     private var competitionWeb: WebView? = null
     private var lastLoadedUrl: String = COMPETITION_URL
     private var hadMainFrameError = false
-    private var updatingInputInternally = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hideLoadingTimeout = Runnable {
         loadingOverlay.visibility = View.GONE
         progressBar.visibility = View.GONE
-    }
-    private val unlockSendButtonTimeout = Runnable {
-        sendSmsButton.isEnabled = true
     }
 
     inner class CompetitionBridge {
@@ -95,8 +81,7 @@ class CompetitionOverlay(
                     showSmsFeedback("error", "يرجى إدخال الإجابة بالأرقام فقط بدون أحرف أو رموز.")
                     return@runOnUiThread
                 }
-                setDraftDigits(digits)
-                dispatchAnswer(digits)
+                onSendContestSms(digits)
             }
         }
 
@@ -264,152 +249,20 @@ class CompetitionOverlay(
         webContainer.addView(loadingOverlay, FrameLayout.LayoutParams(-1, -1))
         webContainer.addView(errorOverlay, FrameLayout.LayoutParams(-1, -1))
 
-        val smsDock = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setBackgroundColor(Color.rgb(9, 28, 54))
-            setPadding(dp(12), dp(10), dp(12), dp(12))
-        }
-        val dockDivider = View(activity).apply {
-            setBackgroundColor(Color.argb(140, 36, 210, 160))
-        }
-
-        val dockHeader = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-        }
-        val dockTitle = TextView(activity).apply {
-            text = "إرسال إجابة المسابقة (أرقام فقط)"
-            setTextColor(Color.rgb(218, 244, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        smsPreviewView = TextView(activity).apply {
-            text = "إلى ${ContestSmsHelper.CONTEST_PHONE} · ج----"
-            setTextColor(Color.rgb(92, 242, 198))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            background = roundedBg(Color.rgb(12, 42, 68), Color.rgb(36, 210, 160), dp(10))
-        }
-        dockHeader.addView(dockTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        dockHeader.addView(smsPreviewView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-        val inputRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(0, dp(8), 0, dp(4))
-        }
-
-        answerInput = EditText(activity).apply {
-            hint = "أدخل الإجابة بالأرقام فقط (مثال: 1996)"
-            setHintTextColor(Color.rgb(138, 170, 200))
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            minHeight = dp(48)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = roundedBg(Color.rgb(13, 37, 66), Color.rgb(42, 134, 178), dp(12))
-            inputType = InputType.TYPE_CLASS_NUMBER
-            keyListener = DigitsKeyListener.getInstance("0123456789\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u06F0\u06F1\u06F2\u06F3\u06F4\u06F5\u06F6\u06F7\u06F8\u06F9")
-            filters = arrayOf(InputFilter.LengthFilter(16))
-            imeOptions = EditorInfo.IME_ACTION_SEND
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEND) {
-                    submitAnswerFromDock()
-                    true
-                } else false
-            }
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                override fun afterTextChanged(s: Editable?) {
-                    if (updatingInputInternally) return
-                    val raw = s?.toString().orEmpty()
-                    val cleaned = ContestSmsHelper.normalizeDigits(raw)
-                    if (raw != cleaned) {
-                        updatingInputInternally = true
-                        setText(cleaned)
-                        setSelection(cleaned.length)
-                        updatingInputInternally = false
-                        inputHintView.text = "يُسمح بإدخال الأرقام فقط بدون أحرف أو رموز."
-                        inputHintView.visibility = View.VISIBLE
-                    } else if (cleaned.isNotEmpty()) {
-                        inputHintView.visibility = View.GONE
-                    }
-                    updatePreview(cleaned)
-                }
-            })
-        }
-
-        sendSmsButton = Button(activity).apply {
-            text = "📩 إرسال SMS"
-            contentDescription = "إرسال إجابة المسابقة عبر رسالة نصية SMS"
-            setTextColor(Color.rgb(4, 25, 42))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = Typeface.DEFAULT_BOLD
-            isAllCaps = false
-            minHeight = dp(48)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = roundedBg(Color.rgb(36, 210, 160), Color.rgb(36, 210, 160), dp(12))
-            setOnClickListener { submitAnswerFromDock() }
-        }
-
-        inputRow.addView(answerInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(8)
-        })
-        inputRow.addView(sendSmsButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-        inputHintView = TextView(activity).apply {
-            setTextColor(Color.rgb(255, 192, 92))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            visibility = View.GONE
-            setPadding(0, dp(2), 0, dp(2))
-        }
-
-        smsStatusView = TextView(activity).apply {
-            text = "تُرسل الإجابة إلى ${ContestSmsHelper.CONTEST_PHONE} مسبوقة بالحرف «ج» (مثال: ج1996)."
-            setTextColor(Color.rgb(176, 212, 238))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, dp(2), 0, 0)
-        }
-
-        smsDock.addView(dockHeader)
-        smsDock.addView(inputRow)
-        smsDock.addView(inputHintView)
-        smsDock.addView(smsStatusView)
-
         rootView.addView(topBar, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
         rootView.addView(divider, LinearLayout.LayoutParams(-1, dp(1)))
         rootView.addView(progressBar, LinearLayout.LayoutParams(-1, dp(4)))
         rootView.addView(webContainer, LinearLayout.LayoutParams(-1, 0, 1f))
-        rootView.addView(dockDivider, LinearLayout.LayoutParams(-1, dp(1)))
-        rootView.addView(smsDock, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
     }
 
     fun isVisible(): Boolean = rootView.visibility == View.VISIBLE
 
     fun currentUrl(): String = competitionWeb?.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: lastLoadedUrl
 
-    fun currentDraftDigits(): String = ContestSmsHelper.normalizeDigits(answerInput.text?.toString().orEmpty())
-
-    fun setDraftDigits(digits: String) {
-        val cleaned = ContestSmsHelper.normalizeDigits(digits)
-        updatingInputInternally = true
-        answerInput.setText(cleaned)
-        answerInput.setSelection(cleaned.length)
-        updatingInputInternally = false
-        updatePreview(cleaned)
-    }
+    fun currentDraftDigits(): String = ""
 
     fun open(url: String = COMPETITION_URL, draftDigits: String? = null) {
         ensureWebView()
-        if (!draftDigits.isNullOrBlank()) {
-            setDraftDigits(draftDigits)
-        }
         val targetUrl = url.ifBlank { COMPETITION_URL }
         val alreadyLoadedSame = isVisible() &&
             !hadMainFrameError &&
@@ -418,9 +271,9 @@ class CompetitionOverlay(
         lastLoadedUrl = targetUrl
         rootView.visibility = View.VISIBLE
         rootView.bringToFront()
-        sendSmsButton.isEnabled = true
         competitionWeb?.onResume()
         competitionWeb?.resumeTimers()
+        competitionWeb?.requestFocus()
         updateBackButtonLabel()
         if (alreadyLoadedSame) {
             showLoading(false)
@@ -459,9 +312,9 @@ class CompetitionOverlay(
 
     fun close() {
         mainHandler.removeCallbacks(hideLoadingTimeout)
-        mainHandler.removeCallbacks(unlockSendButtonTimeout)
         hadMainFrameError = false
-        sendSmsButton.isEnabled = true
+        hideSoftKeyboard()
+        competitionWeb?.clearFocus()
         rootView.visibility = View.GONE
         competitionWeb?.stopLoading()
         showLoading(false)
@@ -472,7 +325,6 @@ class CompetitionOverlay(
     fun onResume() {
         competitionWeb?.onResume()
         competitionWeb?.resumeTimers()
-        sendSmsButton.isEnabled = true
         if (isVisible() && competitionWeb?.progress == 100) {
             showLoading(false)
         }
@@ -484,7 +336,6 @@ class CompetitionOverlay(
 
     fun destroy() {
         mainHandler.removeCallbacks(hideLoadingTimeout)
-        mainHandler.removeCallbacks(unlockSendButtonTimeout)
         competitionWeb?.apply {
             removeJavascriptInterface("AndroidBridge")
             stopLoading()
@@ -495,46 +346,14 @@ class CompetitionOverlay(
     }
 
     fun showSmsFeedback(status: String, message: String) {
-        mainHandler.removeCallbacks(unlockSendButtonTimeout)
-        sendSmsButton.isEnabled = status != "sending"
-        if (status == "sending") {
-            mainHandler.postDelayed(unlockSendButtonTimeout, 15000L)
+        val wv = competitionWeb
+        if (wv != null && isVisible()) {
+            val js = "window.onContestSmsResult&&window.onContestSmsResult(${JSONObject.quote(status)},${JSONObject.quote(message)},'');"
+            runCatching { wv.evaluateJavascript(js, null) }
         }
-        smsStatusView.text = message
-        val color = when (status) {
-            "sent" -> Color.rgb(92, 242, 198)
-            "fallback" -> Color.rgb(255, 206, 94)
-            "sending" -> Color.rgb(124, 224, 255)
-            else -> Color.rgb(255, 138, 138)
+        if (status == "error" && message.isNotBlank()) {
+            Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
         }
-        smsStatusView.setTextColor(color)
-        if (status == "sent") {
-            setDraftDigits("")
-        }
-    }
-
-    private fun submitAnswerFromDock() {
-        val digits = currentDraftDigits()
-        if (digits.isEmpty()) {
-            inputHintView.text = "لا يمكن ترك حقل الإجابة فارغاً — أدخل الإجابة بالأرقام فقط."
-            inputHintView.visibility = View.VISIBLE
-            showSmsFeedback("error", "يرجى إدخال الإجابة بالأرقام فقط قبل الإرسال.")
-            answerInput.requestFocus()
-            return
-        }
-        inputHintView.visibility = View.GONE
-        dispatchAnswer(digits)
-    }
-
-    private fun dispatchAnswer(digits: String) {
-        val body = ContestSmsHelper.buildSmsBody(digits)
-        showSmsFeedback("sending", "جارٍ إرسال الإجابة ($body) إلى ${ContestSmsHelper.CONTEST_PHONE}…")
-        onSendContestSms(digits)
-    }
-
-    private fun updatePreview(digits: String) {
-        val body = if (digits.isNotEmpty()) ContestSmsHelper.buildSmsBody(digits) else "ج----"
-        smsPreviewView.text = "إلى ${ContestSmsHelper.CONTEST_PHONE} · $body"
     }
 
     private fun isLiveCompetitionUrl(url: String?): Boolean {
@@ -549,7 +368,7 @@ class CompetitionOverlay(
     private fun ensureWebView() {
         if (competitionWeb != null) return
         val wv = WebView(activity).apply {
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(6, 19, 38))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
@@ -612,10 +431,33 @@ class CompetitionOverlay(
                         return false
                     }
                     val tempWeb = WebView(activity)
+                    var disposed = false
+                    val disposeTemp = Runnable {
+                        if (!disposed) {
+                            disposed = true
+                            runCatching {
+                                tempWeb.stopLoading()
+                                tempWeb.loadUrl("about:blank")
+                                tempWeb.destroy()
+                            }
+                        }
+                    }
+                    mainHandler.postDelayed(disposeTemp, 4000L)
                     tempWeb.webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
                             request?.url?.let { handleNavigationUri(it) }
-                            tempWeb.destroy()
+                            mainHandler.removeCallbacks(disposeTemp)
+                            mainHandler.post(disposeTemp)
+                            return true
+                        }
+
+                        @Suppress("DEPRECATION")
+                        override fun shouldOverrideUrlLoading(v: WebView?, url: String?): Boolean {
+                            if (!url.isNullOrBlank()) {
+                                handleNavigationUri(Uri.parse(url))
+                            }
+                            mainHandler.removeCallbacks(disposeTemp)
+                            mainHandler.post(disposeTemp)
                             return true
                         }
                     }
@@ -632,6 +474,12 @@ class CompetitionOverlay(
                     return handleNavigationUri(uri)
                 }
 
+                @Suppress("DEPRECATION")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                    if (url.isNullOrBlank()) return false
+                    return handleNavigationUri(Uri.parse(url))
+                }
+
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     hadMainFrameError = false
@@ -640,7 +488,7 @@ class CompetitionOverlay(
                     }
                     if (isLiveCompetitionUrl(url)) {
                         view?.addJavascriptInterface(CompetitionBridge(), "AndroidBridge")
-                    } else {
+                    } else if (!url.isNullOrBlank() && url != "about:blank") {
                         view?.removeJavascriptInterface("AndroidBridge")
                     }
                     hideError()
@@ -714,16 +562,44 @@ class CompetitionOverlay(
             val rawBody = uri.getQueryParameter("body").orEmpty()
             val digits = ContestSmsHelper.normalizeDigits(rawBody)
             if (digits.isNotEmpty()) {
-                setDraftDigits(digits)
-                dispatchAnswer(digits)
+                onSendContestSms(digits)
                 return true
+            }
+            return try {
+                activity.startActivity(Intent(Intent.ACTION_SENDTO, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (_: Exception) {
+                Toast.makeText(activity, "تعذر فتح تطبيق الرسائل", Toast.LENGTH_SHORT).show()
+                true
             }
         }
 
         if (scheme == "intent") {
             return try {
-                val parsed = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
-                activity.startActivity(parsed)
+                val parsed = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).apply {
+                    component = null
+                    selector = null
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    activity.startActivity(parsed)
+                } catch (_: Exception) {
+                    val pkg = parsed.`package`
+                    val launch = pkg?.let { activity.packageManager.getLaunchIntentForPackage(it) }
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        activity.startActivity(launch)
+                    } else {
+                        val fallback = parsed.getStringExtra("browser_fallback_url")
+                        if (!fallback.isNullOrBlank()) {
+                            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fallback)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        } else if (!pkg.isNullOrBlank()) {
+                            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        } else {
+                            Toast.makeText(activity, "لا يوجد تطبيق مثبت لفتح هذا الرابط", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
                 true
             } catch (e: Exception) {
                 Log.w("AlkamelNet", "Unable to open intent URI: $uri", e)
@@ -745,6 +621,13 @@ class CompetitionOverlay(
             Log.w("AlkamelNet", "External link failed: $uri", e)
             Toast.makeText(activity, "تعذر فتح الرابط الخارجي", Toast.LENGTH_SHORT).show()
             true
+        }
+    }
+
+    private fun hideSoftKeyboard() {
+        runCatching {
+            val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(rootView.windowToken, 0)
         }
     }
 

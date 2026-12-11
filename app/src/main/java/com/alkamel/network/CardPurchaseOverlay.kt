@@ -20,6 +20,7 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -47,6 +48,19 @@ class CardPurchaseOverlay(
             "k.net", "www.k.net",
             "k.com", "www.k.com",
             "30.30.30.30", "30.10.10.10", "10.10.10.10"
+        )
+        private val KNOWN_WALLET_PACKAGES = mapOf(
+            "jaib" to listOf("com.ahd.jaib", "com.jaib.wallet", "com.jaib.app"),
+            "jawali" to listOf("com.weys.jawali", "com.jawali.wallet", "com.jawali.app"),
+            "jawaly" to listOf("com.weys.jawali", "com.jawali.wallet", "com.jawali.app"),
+            "floosak" to listOf("com.floosak.app", "com.floosak.wallet", "com.qcb.floosak"),
+            "onecash" to listOf("com.onecash.yemen", "com.onecash.app", "com.onecash.wallet"),
+            "kuraimi" to listOf("com.kuraimi.mfloos", "com.alkuraimi.jawwali", "com.kuraimi.wallet"),
+            "mfloos" to listOf("com.kuraimi.mfloos", "com.mfloos.app"),
+            "cash" to listOf("com.tamkeen.cash", "com.cash.wallet"),
+            "mobilemoney" to listOf("com.cacbank.mobilemoney", "com.mobilemoney.yemen"),
+            "sabacash" to listOf("com.sabacash.app", "com.sabacash.wallet"),
+            "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b")
         )
     }
 
@@ -274,6 +288,7 @@ class CardPurchaseOverlay(
         rootView.bringToFront()
         cardWeb?.onResume()
         cardWeb?.resumeTimers()
+        cardWeb?.requestFocus()
         updateBackButtonLabel()
         if (alreadyLoadedSame) {
             showLoading(false)
@@ -310,6 +325,8 @@ class CardPurchaseOverlay(
     fun close() {
         mainHandler.removeCallbacks(hideLoadingTimeout)
         hadMainFrameError = false
+        hideSoftKeyboard()
+        cardWeb?.clearFocus()
         rootView.visibility = View.GONE
         cardWeb?.stopLoading()
         showLoading(false)
@@ -343,7 +360,7 @@ class CardPurchaseOverlay(
     private fun ensureWebView() {
         if (cardWeb != null) return
         val wv = WebView(activity).apply {
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(6, 19, 38))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
@@ -403,13 +420,36 @@ class CardPurchaseOverlay(
                         return false
                     }
                     val tempWeb = WebView(activity)
+                    var disposed = false
+                    val disposeTemp = Runnable {
+                        if (!disposed) {
+                            disposed = true
+                            runCatching {
+                                tempWeb.stopLoading()
+                                tempWeb.loadUrl("about:blank")
+                                tempWeb.destroy()
+                            }
+                        }
+                    }
+                    mainHandler.postDelayed(disposeTemp, 4000L)
                     tempWeb.webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
                             v: WebView?,
                             request: WebResourceRequest?
                         ): Boolean {
                             request?.url?.let { handleNavigationUri(it) }
-                            tempWeb.destroy()
+                            mainHandler.removeCallbacks(disposeTemp)
+                            mainHandler.post(disposeTemp)
+                            return true
+                        }
+
+                        @Suppress("DEPRECATION")
+                        override fun shouldOverrideUrlLoading(v: WebView?, url: String?): Boolean {
+                            if (!url.isNullOrBlank()) {
+                                handleNavigationUri(Uri.parse(url))
+                            }
+                            mainHandler.removeCallbacks(disposeTemp)
+                            mainHandler.post(disposeTemp)
                             return true
                         }
                     }
@@ -427,6 +467,12 @@ class CardPurchaseOverlay(
                 ): Boolean {
                     val uri = request?.url ?: return false
                     return handleNavigationUri(uri)
+                }
+
+                @Suppress("DEPRECATION")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                    if (url.isNullOrBlank()) return false
+                    return handleNavigationUri(Uri.parse(url))
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -511,41 +557,220 @@ class CardPurchaseOverlay(
     }
 
     private fun handleNavigationUri(uri: Uri): Boolean {
+        val rawUrl = uri.toString().trim()
         val scheme = uri.scheme?.lowercase().orEmpty()
         val host = uri.host?.lowercase().orEmpty()
 
         if ((scheme == "http" || scheme == "https") && host in INTERNAL_HOSTS) {
-            if (cardWeb?.url != uri.toString()) {
-                return false
-            }
             return false
         }
 
         if (scheme == "intent") {
-            return try {
-                val parsed = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
-                activity.startActivity(parsed)
-                true
-            } catch (e: Exception) {
-                Log.w("AlkamelNet", "Unable to open intent URI: $uri", e)
-                Toast.makeText(activity, "تعذر فتح الرابط المطلوب", Toast.LENGTH_SHORT).show()
-                true
+            return openIntentUriWithFallbacks(rawUrl)
+        }
+
+        if (scheme == "tel") {
+            return tryStartActivity(Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                || showLinkError("لا يوجد تطبيق هاتف لفتح الرقم")
+        }
+
+        if (scheme == "mailto" || scheme == "sms" || scheme == "smsto") {
+            return tryStartActivity(Intent(Intent.ACTION_SENDTO, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                || tryStartActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                || showLinkError("لا يوجد تطبيق مثبت لفتح هذا الرابط")
+        }
+
+        if (scheme == "market") {
+            if (tryStartActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) {
+                return true
+            }
+            val pkg = uri.getQueryParameter("id")
+            if (!pkg.isNullOrBlank()) {
+                return openPlayStoreFallback(pkg)
+            }
+            return showLinkError("تعذر فتح المتجر على هذا الجهاز")
+        }
+
+        // Standard external https:// or custom app schemes (jaib://, jawali://, whatsapp://, etc.)
+        if (tryStartActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) {
+            return true
+        }
+
+        // If a custom wallet scheme isn't registered as browsable, launch its app package directly
+        if (scheme.isNotBlank() && scheme != "http" && scheme != "https") {
+            if (tryLaunchWalletByKey(scheme)) return true
+            if (host.isNotBlank() && tryLaunchWalletByKey(host)) return true
+            val firstPkg = KNOWN_WALLET_PACKAGES[scheme]?.firstOrNull()
+                ?: KNOWN_WALLET_PACKAGES[host]?.firstOrNull()
+            if (!firstPkg.isNullOrBlank() && openPlayStoreFallback(firstPkg)) {
+                return true
             }
         }
 
-        return try {
-            val externalIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+        // Fallback: chooser for external web links
+        if (scheme == "http" || scheme == "https") {
+            val chooser = Intent.createChooser(
+                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                "فتح الرابط باستخدام"
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (tryStartActivity(chooser)) return true
+        }
+
+        return showLinkError("تطبيق المحفظة غير مثبت على جهازك حالياً")
+    }
+
+    private fun openIntentUriWithFallbacks(rawUrl: String): Boolean {
+        val parsed = runCatching {
+            Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME).apply {
+                component = null
+                selector = null
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            activity.startActivity(externalIntent)
+        }.getOrNull()
+
+        val pkg = parsed?.`package`?.takeIf { it.isNotBlank() }
+            ?: extractIntentToken(rawUrl, "package")
+        val fallbackUrl = parsed?.getStringExtra("browser_fallback_url")?.takeIf { it.isNotBlank() }
+            ?: extractIntentToken(rawUrl, "S.browser_fallback_url")?.let { Uri.decode(it) }
+        val innerScheme = extractIntentToken(rawUrl, "scheme")?.lowercase()
+
+        // 1. Try the parsed intent directly
+        if (parsed != null && tryStartActivity(parsed)) {
+            return true
+        }
+
+        // 2. Try launching the target wallet app directly via its Launcher Activity
+        if (!pkg.isNullOrBlank() && tryLaunchPackage(pkg)) {
+            return true
+        }
+
+        // 3. Try opening the inner scheme directly (with or without explicit package)
+        if (!innerScheme.isNullOrBlank() && innerScheme != "intent") {
+            val schemeTarget = buildInnerSchemeUri(rawUrl, innerScheme)
+            if (!pkg.isNullOrBlank()) {
+                val scoped = Intent(Intent.ACTION_VIEW, schemeTarget).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (tryStartActivity(scoped)) return true
+            }
+            if (tryStartActivity(Intent(Intent.ACTION_VIEW, schemeTarget).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) {
+                return true
+            }
+            if (tryLaunchWalletByKey(innerScheme)) {
+                return true
+            }
+        }
+
+        // 4. Try matching known Yemeni wallet package aliases if package/host hints at one
+        if (!pkg.isNullOrBlank()) {
+            val lowerPkg = pkg.lowercase()
+            for ((key, candidates) in KNOWN_WALLET_PACKAGES) {
+                if (lowerPkg.contains(key)) {
+                    for (candidate in candidates) {
+                        if (candidate != pkg && tryLaunchPackage(candidate)) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Try S.browser_fallback_url if provided by the page
+        if (!fallbackUrl.isNullOrBlank()) {
+            val fbUri = runCatching { Uri.parse(fallbackUrl) }.getOrNull()
+            if (fbUri != null && tryStartActivity(Intent(Intent.ACTION_VIEW, fbUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) {
+                return true
+            }
+        }
+
+        // 6. If the app package is known but not installed on this device, open Google Play Store
+        if (!pkg.isNullOrBlank() && openPlayStoreFallback(pkg)) {
+            Toast.makeText(activity, "تطبيق المحفظة غير مثبت؛ تم فتح المتجر لتثبيته", Toast.LENGTH_SHORT).show()
+            return true
+        }
+
+        Log.w("AlkamelNet", "All fallbacks failed for intent URI: $rawUrl")
+        return showLinkError("تطبيق المحفظة غير مثبت على جهازك حالياً")
+    }
+
+    private fun tryLaunchPackage(packageName: String): Boolean {
+        val launchIntent = runCatching {
+            activity.packageManager.getLaunchIntentForPackage(packageName)
+        }.getOrNull() ?: return false
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return tryStartActivity(launchIntent)
+    }
+
+    private fun tryLaunchWalletByKey(key: String): Boolean {
+        val clean = key.lowercase().trim()
+        val candidates = KNOWN_WALLET_PACKAGES[clean]
+            ?: KNOWN_WALLET_PACKAGES.entries.firstOrNull { clean.contains(it.key) }?.value
+            ?: return false
+        for (pkg in candidates) {
+            if (tryLaunchPackage(pkg)) return true
+        }
+        return false
+    }
+
+    private fun openPlayStoreFallback(packageName: String): Boolean {
+        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (tryStartActivity(marketIntent)) return true
+
+        val webStoreIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://play.google.com/store/apps/details?id=$packageName")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (tryStartActivity(webStoreIntent)) return true
+
+        val chooser = Intent.createChooser(webStoreIntent, "فتح متجر التطبيقات")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return tryStartActivity(chooser)
+    }
+
+    private fun extractIntentToken(rawUrl: String, key: String): String? {
+        val fragment = rawUrl.substringAfter("#Intent;", "")
+        if (fragment.isBlank()) return null
+        val prefix = "$key="
+        for (part in fragment.split(';')) {
+            if (part.startsWith(prefix)) {
+                return part.substring(prefix.length).trim().takeIf { it.isNotEmpty() }
+            }
+        }
+        return null
+    }
+
+    private fun buildInnerSchemeUri(rawUrl: String, innerScheme: String): Uri {
+        val body = rawUrl.substringAfter("intent://", "").substringBefore("#Intent")
+        val target = if (body.isBlank() || body == "/") "$innerScheme://" else "$innerScheme://$body"
+        return Uri.parse(target)
+    }
+
+    private fun tryStartActivity(intent: Intent): Boolean {
+        return try {
+            activity.startActivity(intent)
             true
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(activity, "لا يوجد تطبيق مثبت لفتح هذا الرابط", Toast.LENGTH_SHORT).show()
-            true
+            false
         } catch (e: Exception) {
-            Log.w("AlkamelNet", "External link failed: $uri", e)
-            Toast.makeText(activity, "تعذر فتح الرابط الخارجي", Toast.LENGTH_SHORT).show()
-            true
+            Log.w("AlkamelNet", "startActivity failed for $intent", e)
+            false
+        }
+    }
+
+    private fun showLinkError(message: String): Boolean {
+        Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+        return true
+    }
+
+    private fun hideSoftKeyboard() {
+        runCatching {
+            val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(rootView.windowToken, 0)
         }
     }
 

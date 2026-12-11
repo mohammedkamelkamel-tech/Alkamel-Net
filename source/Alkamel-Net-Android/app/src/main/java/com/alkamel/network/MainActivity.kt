@@ -382,7 +382,7 @@ class MainActivity : Activity() {
                     // still have the bridge removed.
                     if (urlIsLocal(url) || isLiveCompetitionPage(url) || url?.startsWith("data:") == true) {
                         view?.addJavascriptInterface(Bridge(), "AndroidBridge")
-                    } else {
+                    } else if (!url.isNullOrBlank() && url != "about:blank") {
                         view?.removeJavascriptInterface("AndroidBridge")
                     }
                     // Avoid flashing the full-screen loader for quick local or LAN page transitions.
@@ -508,18 +508,18 @@ class MainActivity : Activity() {
         cardPurchaseOverlay = CardPurchaseOverlay(
             activity = this,
             onDownloadRequested = { request -> handleDirectDownloadRequest(request) },
-            onClosed = { }
+            onClosed = { restoreMainWebInteraction() }
         )
         hdPlayerOverlay = HdPlayerOverlay(
             activity = this,
             onExternalPlayerRequested = { url, pkg -> launchExternalPlayer(url, pkg) },
-            onClosed = { }
+            onClosed = { restoreMainWebInteraction() }
         )
         competitionOverlay = CompetitionOverlay(
             activity = this,
             onDownloadRequested = { request -> handleDirectDownloadRequest(request) },
             onSendContestSms = { digits -> handleContestSmsFromUi(digits) },
-            onClosed = { }
+            onClosed = { restoreMainWebInteraction() }
         )
         downloadBanner = buildDownloadBanner()
 
@@ -1322,27 +1322,40 @@ class MainActivity : Activity() {
      */
     private fun openExternalAppLink(uri: Uri) {
         try {
-            val intent = if (uri.scheme.equals("intent", ignoreCase = true)) {
-                Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).apply {
+            val raw = uri.toString()
+            if (uri.scheme.equals("intent", ignoreCase = true)) {
+                val parsed = Intent.parseUri(raw, Intent.URI_INTENT_SCHEME).apply {
                     component = null
                     selector = null
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-            } else {
-                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (intent.resolveActivity(packageManager) != null) {
-                startActivity(intent)
+                val pkg = parsed.`package`?.takeIf { it.isNotBlank() }
+                    ?: Regex("(?:^|;)package=([^;]+)").find(raw)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+                if (runCatching { startActivity(parsed); true }.getOrDefault(false)) return
+                if (!pkg.isNullOrBlank()) {
+                    val launch = packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (launch != null && runCatching { startActivity(launch); true }.getOrDefault(false)) return
+                }
+                val fallback = parsed.getStringExtra("browser_fallback_url")
+                if (!fallback.isNullOrBlank()) {
+                    val fallbackUri = Uri.parse(fallback)
+                    if (fallbackUri.scheme in setOf("http", "https", "market") &&
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, fallbackUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)
+                    ) return
+                }
+                if (!pkg.isNullOrBlank()) {
+                    val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (runCatching { startActivity(marketIntent); true }.getOrDefault(false)) return
+                    val playIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (runCatching { startActivity(playIntent); true }.getOrDefault(false)) return
+                }
+                Toast.makeText(this, "تطبيق المحفظة غير مثبت على الجهاز", Toast.LENGTH_LONG).show()
                 return
             }
-            val fallback = intent.getStringExtra("browser_fallback_url")
-            if (!fallback.isNullOrBlank()) {
-                val fallbackUri = Uri.parse(fallback)
-                if (fallbackUri.scheme in setOf("http", "https")) {
-                    startActivity(Intent(Intent.ACTION_VIEW, fallbackUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    return
-                }
-            }
+            val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { startActivity(intent); true }.getOrDefault(false)) return
             Toast.makeText(this, "تطبيق المحفظة غير مثبت أو لا يدعم رابط الفتح", Toast.LENGTH_LONG).show()
         } catch (e: ActivityNotFoundException) {
             Toast.makeText(this, "لا يوجد تطبيق مناسب لفتح رابط المحفظة", Toast.LENGTH_LONG).show()
@@ -1507,13 +1520,19 @@ class MainActivity : Activity() {
             // depending on WebViewAssetLoader for the first document, which can
             // otherwise leave older WebView implementations on a blank screen.
             localFallbackAttempted = true
+            bridgeRecoveryAttempted = false
             web.stopLoading()
+            web.onResume()
+            web.resumeTimers()
+            web.visibility = View.VISIBLE
+            web.isEnabled = true
             // Reattach before every local home load so returning from external
             // lounge/live pages never leaves the JavaScript bridge unavailable.
             web.addJavascriptInterface(Bridge(), "AndroidBridge")
             val html = assets.open("home.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
             lastLoadedWebUrl = homeUrl
             web.loadDataWithBaseURL(homeUrl, html, "text/html", "UTF-8", null)
+            web.requestFocus()
         } catch (e: Exception) {
             Log.e("AlkamelNet", "Embedded home load failed; trying asset URL", e)
             try {
@@ -2202,6 +2221,36 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun restoreMainWebInteraction() {
+        if (isFinishing || isDestroyed || !::web.isInitialized) return
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !::web.isInitialized || hasAnyOverlayVisible()) return@runOnUiThread
+            showLoading(false)
+            if (!networkAccessBlocked) hideError()
+            web.visibility = View.VISIBLE
+            web.isEnabled = true
+            web.onResume()
+            web.resumeTimers()
+            web.requestFocus()
+            val cur = web.url.orEmpty()
+            val isHome = cur == homeUrl || cur.startsWith(homeUrl) || cur.startsWith("data:")
+            if (isHome) {
+                web.evaluateJavascript(
+                    "(function(){try{if(typeof window.dismissTransientUi==='function')window.dismissTransientUi();return (typeof window.AndroidBridge==='object'&&typeof window.showPage==='function')?'ok':'reload';}catch(e){return 'reload';}})()"
+                ) { res ->
+                    if (res == null || res.contains("reload")) {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed && !hasAnyOverlayVisible()) {
+                                pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
+                                loadHome()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun handleContestSmsFromUi(answer: String) {
         runOnUiThread {
             val digits = ContestSmsHelper.normalizeDigits(answer)
@@ -2508,13 +2557,16 @@ class MainActivity : Activity() {
             return
         }
         val currentUrl = web.url.orEmpty()
+        val effectiveUrl = currentUrl.ifBlank { lastLoadedWebUrl }
         val returnPage = when {
-            currentUrl.startsWith("http://30.30.30.30:8080/tv/") ||
-                currentUrl.startsWith("http://30.10.10.10:88/") ||
-                currentUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
-            currentUrl.startsWith("http://30.30.30.30:8096/") ||
-                currentUrl.startsWith("http://30.10.10.10/") -> "rest"
-            isLiveCompetitionPage(currentUrl) -> "home"
+            effectiveUrl.startsWith("http://30.30.30.30:8080/tv/") ||
+                effectiveUrl.startsWith("http://30.10.10.10:88/") ||
+                effectiveUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
+            effectiveUrl.startsWith("http://30.30.30.30:8096/") ||
+                effectiveUrl.startsWith("http://30.10.10.10/") -> "rest"
+            isLiveCompetitionPage(effectiveUrl) -> "home"
+            effectiveUrl.isNotBlank() && !urlIsLocal(effectiveUrl) && !effectiveUrl.startsWith("data:") ->
+                currentPageId.takeIf { VALID_PAGE_ID_REGEX.matches(it) } ?: "home"
             else -> null
         }
         if (returnPage != null) {
@@ -2527,10 +2579,15 @@ class MainActivity : Activity() {
         // This keeps support sub-pages inside the support menu even when the
         // WebView is serving the bundled page through its data/local fallback URL.
         web.evaluateJavascript(
-            "if(typeof window.appBack==='function'){window.appBack();'handled';}else{'reload';}"
+            "(function(){try{if(typeof window.AndroidBridge!=='object'||typeof window.appBack!=='function')return 'reload';window.appBack();return 'handled';}catch(e){return 'reload';}})()"
         ) { result ->
             if (result == null || result.contains("reload")) {
-                runOnUiThread { if (!isFinishing && !isDestroyed) loadHome() }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        pendingPageAfterHome = "home"
+                        loadHome()
+                    }
+                }
             }
         }
     }

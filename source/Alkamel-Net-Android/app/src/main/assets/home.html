@@ -1188,6 +1188,10 @@ body{
   padding-bottom:10px!important;
 }
 
+/* Prevent Chromium/Android WebView GPU layer hit-testing freeze after repeated page toggles */
+.page{display:none!important}
+.page.active{display:block!important;animation:none!important;transform:none!important;will-change:auto!important;opacity:1!important}
+
 /* Unified Dark Navy & Cyan Neon styling for secondary pages */
 .panel{
   border:1px solid rgba(56,189,248,.38)!important;
@@ -1359,7 +1363,7 @@ body{
       <b>الغرف الصوتية</b>
       <small>تواصل صوتياً</small>
     </button>
-    <button type="button" class="comm-sub-card" onclick="showPage('support1')">
+    <button type="button" class="comm-sub-card" onclick="openAppBlockingSection()">
       <span class="comm-sub-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="8.5"/><path d="M6.2 6.2 17.8 17.8" stroke-linecap="round"/></svg></span>
       <b>حظر التطبيقات</b>
       <small>التحكم باستهلاك الإنترنت</small>
@@ -1735,6 +1739,12 @@ function dismissTransientUi(){
   try{el('homeQuickMenu')?.remove();}catch(e){}
   try{el('privateModalBackdrop')?.classList.remove('show');}catch(e){}
 }
+window.dismissTransientUi=dismissTransientUi;
+window.openAppBlockingSection=function(){
+  dismissTransientUi();
+  if(el('appBlockList'))window.showPage('support4');
+  else window.showPage('support1');
+};
 function notifyNativeActivePage(pageId){
   try{sessionStorage.setItem(ACTIVE_PAGE_KEY,pageId);}catch(e){}
   try{
@@ -1778,13 +1788,14 @@ window.showPage=function(rawId){
     window.openCardPurchase();
     return;
   }
-  if(rawId==='support4'||rawId==='contest'){
+  const hasAppBlockSupport4=!!el('appBlockList');
+  if(rawId==='contest'||(rawId==='support4'&&!hasAppBlockSupport4)){
     if(window.AndroidBridge&&typeof AndroidBridge.openCompetition==='function'){
       AndroidBridge.openCompetition();
       return;
     }
   }
-  const id=rawId==='support4'?'contest':rawId;
+  const id=(rawId==='support4'&&!hasAppBlockSupport4)?'contest':rawId;
   const target=el(id);
   if(!target||!target.classList.contains('page'))return;
 
@@ -1799,8 +1810,11 @@ window.showPage=function(rawId){
   }
 
   const wasAlreadyActive=target.classList.contains('active');
-  document.querySelectorAll('.page.active').forEach(p=>{if(p!==target)p.classList.remove('active');});
-  target.classList.add('active');
+  document.querySelectorAll('.page').forEach(p=>{
+    const isTarget=p===target;
+    p.classList.toggle('active',isTarget);
+    p.setAttribute('aria-hidden',isTarget?'false':'true');
+  });
   if(!wasAlreadyActive){
     try{window.scrollTo(0,0);}catch(e){}
   }
@@ -1814,7 +1828,7 @@ window.showPage=function(rawId){
   try{
     if(id==='ads'&&typeof window.loadAds==='function'){
       const now=Date.now();
-      const forceReload=!!(adsLoadStartedAt&&now-adsLoadStartedAt>12000&&el('adsImage')?.hidden);
+      const forceReload=!!(adsLoadStartedAt&&now-adsLoadStartedAt>8000&&el('adsImage')?.hidden);
       if(forceReload)adsLoadStartedAt=now;
       window.loadAds(forceReload);
     }
@@ -1826,6 +1840,28 @@ window.showPage=function(rawId){
       if(list&&(!list.children.length||list.textContent.includes('لم يتم تحميل')))window.loadAppNetworkUsage();
     }
   }catch(e){console.error('support1 usage error',e);}
+  try{
+    if(id==='support4'&&hasAppBlockSupport4&&typeof window.loadAppsForBlocking==='function'){
+      window.loadAppsForBlocking();
+    }
+  }catch(e){console.error('support4 app block error',e);}
+};
+
+window.appBack=function(){
+  const menu=el('homeQuickMenu');
+  if(menu){menu.remove();return;}
+  const modal=el('privateModalBackdrop');
+  if(modal&&modal.classList.contains('show')){modal.classList.remove('show');return;}
+  const active=document.querySelector('.page.active');
+  const activeId=active?.id||'home';
+  if(activeId==='privateChat'){window.showPage('chatRoom');return;}
+  if(activeId==='chatRoom'){
+    if(typeof window.leaveChatPage==='function')window.leaveChatPage();
+    else window.showPage('home');
+    return;
+  }
+  if(/^support[1-6]$/.test(activeId)){window.showPage('support');return;}
+  if(activeId!=='home'){window.showPage('home');return;}
 };
 
 wrap('startNetworkTest',()=>{networkTestStartedAt=Date.now();});

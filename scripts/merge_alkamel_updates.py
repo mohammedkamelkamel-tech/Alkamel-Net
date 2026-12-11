@@ -48,7 +48,7 @@ def patch_manifest(manifest_path: pathlib.Path) -> None:
         )
         text = text.replace(anchor, addition, 1)
 
-    # 2. Queries for SMS fallback and opening downloaded files
+    # 2. Queries for SMS fallback, opening downloaded files, and launching external wallet apps
     if 'android:scheme="smsto"' not in text:
         q_close = "</queries>"
         q_extra = (
@@ -59,6 +59,22 @@ def patch_manifest(manifest_path: pathlib.Path) -> None:
             '        <intent>\n'
             '            <action android:name="android.intent.action.VIEW" />\n'
             '            <data android:mimeType="*/*" />\n'
+            '        </intent>\n'
+            '        <intent>\n'
+            '            <action android:name="android.intent.action.MAIN" />\n'
+            '            <category android:name="android.intent.category.LAUNCHER" />\n'
+            '        </intent>\n'
+            '        <intent>\n'
+            '            <action android:name="android.intent.action.VIEW" />\n'
+            '            <data android:scheme="https" />\n'
+            '        </intent>\n'
+            '        <intent>\n'
+            '            <action android:name="android.intent.action.VIEW" />\n'
+            '            <data android:scheme="http" />\n'
+            '        </intent>\n'
+            '        <intent>\n'
+            '            <action android:name="android.intent.action.VIEW" />\n'
+            '            <data android:scheme="market" />\n'
             '        </intent>\n'
             '    </queries>'
         )
@@ -324,7 +340,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                     // still have the bridge removed.
                     if (urlIsLocal(url) || url?.startsWith("data:") == true) {
                         view?.addJavascriptInterface(Bridge(), "AndroidBridge")
-                    } else {
+                    } else if (!url.isNullOrBlank() && url != "about:blank") {
                         view?.removeJavascriptInterface("AndroidBridge")
                     }
                     // Avoid flashing the full-screen loader for quick local or LAN page transitions.
@@ -391,18 +407,18 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '        cardPurchaseOverlay = CardPurchaseOverlay(\n'
         '            activity = this,\n'
         '            onDownloadRequested = { request -> handleDirectDownloadRequest(request) },\n'
-        '            onClosed = { }\n'
+        '            onClosed = { restoreMainWebInteraction() }\n'
         '        )\n'
         '        hdPlayerOverlay = HdPlayerOverlay(\n'
         '            activity = this,\n'
         '            onExternalPlayerRequested = { url, pkg -> launchExternalPlayer(url, pkg) },\n'
-        '            onClosed = { }\n'
+        '            onClosed = { restoreMainWebInteraction() }\n'
         '        )\n'
         '        competitionOverlay = CompetitionOverlay(\n'
         '            activity = this,\n'
         '            onDownloadRequested = { request -> handleDirectDownloadRequest(request) },\n'
         '            onSendContestSms = { digits -> handleContestSmsFromUi(digits) },\n'
-        '            onClosed = { }\n'
+        '            onClosed = { restoreMainWebInteraction() }\n'
         '        )\n'
         '        downloadBanner = buildDownloadBanner()\n'
         '        root.addView(web, FrameLayout.LayoutParams(-1, -1))\n'
@@ -617,13 +633,19 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             // depending on WebViewAssetLoader for the first document, which can
             // otherwise leave older WebView implementations on a blank screen.
             localFallbackAttempted = true
+            bridgeRecoveryAttempted = false
             web.stopLoading()
+            web.onResume()
+            web.resumeTimers()
+            web.visibility = View.VISIBLE
+            web.isEnabled = true
             // Reattach before every local home load so returning from external
             // lounge/live pages never leaves the JavaScript bridge unavailable.
             web.addJavascriptInterface(Bridge(), "AndroidBridge")
             val html = assets.open("home.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
             lastLoadedWebUrl = homeUrl
             web.loadDataWithBaseURL(homeUrl, html, "text/html", "UTF-8", null)
+            web.requestFocus()
         } catch (e: Exception) {
             Log.e("AlkamelNet", "Embedded home load failed; trying asset URL", e)
             try {
@@ -850,6 +872,36 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         }
         if (except != "competition" && ::competitionOverlay.isInitialized && competitionOverlay.isVisible()) {
             competitionOverlay.close()
+        }
+    }
+
+    private fun restoreMainWebInteraction() {
+        if (isFinishing || isDestroyed || !::web.isInitialized) return
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !::web.isInitialized || hasAnyOverlayVisible()) return@runOnUiThread
+            showLoading(false)
+            if (!networkAccessBlocked) hideError()
+            web.visibility = View.VISIBLE
+            web.isEnabled = true
+            web.onResume()
+            web.resumeTimers()
+            web.requestFocus()
+            val cur = web.url.orEmpty()
+            val isHome = cur == homeUrl || cur.startsWith(homeUrl) || cur.startsWith("data:")
+            if (isHome) {
+                web.evaluateJavascript(
+                    "(function(){try{if(typeof window.dismissTransientUi==='function')window.dismissTransientUi();return (typeof window.AndroidBridge==='object'&&typeof window.showPage==='function')?'ok':'reload';}catch(e){return 'reload';}})()"
+                ) { res ->
+                    if (res == null || res.contains("reload")) {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed && !hasAnyOverlayVisible()) {
+                                pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
+                                loadHome()
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1152,10 +1204,80 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
             loadHome()
             return
-        }'''
+        }
+        if (!::web.isInitialized) {
+            super.onBackPressed()
+            return
+        }
+        val currentUrl = web.url.orEmpty()
+        val effectiveUrl = currentUrl.ifBlank { lastLoadedWebUrl }
+        val returnPage = when {
+            effectiveUrl.startsWith("http://30.30.30.30:8080/tv/") ||
+                effectiveUrl.startsWith("http://30.10.10.10:88/") ||
+                effectiveUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
+            effectiveUrl.startsWith("http://30.30.30.30:8096/") ||
+                effectiveUrl.startsWith("http://30.10.10.10/") -> "rest"
+            effectiveUrl.isNotBlank() && !urlIsLocal(effectiveUrl) && !effectiveUrl.startsWith("data:") ->
+                currentPageId.takeIf { VALID_PAGE_ID_REGEX.matches(it) } ?: "home"
+            else -> null
+        }
+        if (returnPage != null) {
+            pendingPageAfterHome = returnPage
+            loadHome()
+            return
+        }
+
+        // Always delegate portal navigation to the page-level back handler.
+        // This keeps support sub-pages inside the support menu even when the
+        // WebView is serving the bundled page through its data/local fallback URL.
+        web.evaluateJavascript(
+            "(function(){try{if(typeof window.AndroidBridge!=='object'||typeof window.appBack!=='function')return 'reload';window.appBack();return 'handled';}catch(e){return 'reload';}})()"
+        ) { result ->
+            if (result == null || result.contains("reload")) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        pendingPageAfterHome = "home"
+                        loadHome()
+                    }
+                }
+            }
+        }
+    }'''
+    onback_old = '''    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (!::web.isInitialized) {
+            super.onBackPressed()
+            return
+        }
+        val currentUrl = web.url.orEmpty()
+        val returnPage = when {
+            currentUrl.startsWith("http://30.30.30.30:8080/tv/") ||
+                currentUrl.startsWith("http://30.10.10.10:88/") ||
+                currentUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
+            currentUrl.startsWith("http://30.30.30.30:8096/") ||
+                currentUrl.startsWith("http://30.10.10.10/") -> "rest"
+            else -> null
+        }
+        if (returnPage != null) {
+            pendingPageAfterHome = returnPage
+            loadHome()
+            return
+        }
+
+        // Always delegate portal navigation to the page-level back handler.
+        // This keeps support sub-pages inside the support menu even when the
+        // WebView is serving the bundled page through its data/local fallback URL.
+        web.evaluateJavascript(
+            "if(typeof window.appBack==='function'){window.appBack();'handled';}else{'reload';}"
+        ) { result ->
+            if (result == null || result.contains("reload")) {
+                runOnUiThread { if (!isFinishing && !isDestroyed) loadHome() }
+            }
+        }
+    }'''
     text = replace_once(
         text,
-        '    @Suppress("DEPRECATION")\n    override fun onBackPressed() {',
+        onback_old,
         helpers_and_back,
         "onBackPressed",
     )

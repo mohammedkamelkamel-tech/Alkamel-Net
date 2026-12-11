@@ -2,8 +2,8 @@ package com.alkamel.network
 
 import android.app.Activity
 import android.content.Context
-import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
@@ -18,8 +18,8 @@ import android.os.Looper
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
@@ -40,17 +40,23 @@ class HdPlayerOverlay(
         private const val MAX_BOOST_GAIN_MB = 1500
     }
 
-    val rootView: LinearLayout
+    val rootView: FrameLayout
+    private val playerCanvas: FrameLayout
+    private val normalTopBar: LinearLayout
+    private val normalTopDivider: View
     private val statusBadge: TextView
+    private val expandButton: Button
     private val stageContainer: FrameLayout
-    private val surfaceView: SurfaceView
+    private val textureView: TextureView
     private val loadingOverlay: LinearLayout
     private val loadingText: TextView
     private val errorOverlay: LinearLayout
     private val errorText: TextView
+
+    // Portrait normal controls
+    private val normalControlDeck: LinearLayout
     private val playPauseButton: Button
     private val aspectButton: Button
-    private val rotateButton: Button
     private val volumeLabel: TextView
     private val volumeSeekBar: SeekBar
     private val presetMuteBtn: Button
@@ -58,23 +64,41 @@ class HdPlayerOverlay(
     private val preset150Btn: Button
     private val preset200Btn: Button
 
+    // Horizontal expanded overlay HUD (never squeezes the video, never rotates the Activity)
+    private val cinemaTopBar: LinearLayout
+    private val cinemaStatusBadge: TextView
+    private val cinemaAspectBtn: Button
+    private val cinemaBottomBar: LinearLayout
+    private val cinemaPlayPauseBtn: Button
+    private val cinemaMuteBtn: Button
+    private val cinemaVolumeSeekBar: SeekBar
+    private val cinemaVolumeLabel: TextView
+    private val cinemaPreset150Btn: Button
+    private val cinemaPreset200Btn: Button
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
     private var mediaPlayer: MediaPlayer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var videoSurface: Surface? = null
 
     private var surfaceReady = false
     private var isPrepared = false
     private var userPaused = false
     private var fillMode = false
-    private var landscapeLocked = false
+    private var horizontalExpanded = false
+    private var cinemaHudVisible = true
     private var videoWidth = 16
     private var videoHeight = 9
     private var currentVolumePercent = 100
     private var lastNonZeroVolume = 100
     private var retryDelayMs = 2500L
     private var currentStreamUrl = HD_STREAM_URL
+    private var lastCanvasW = 0
+    private var lastCanvasH = 0
+    private var lastAppliedCinemaMode: Boolean? = null
+    private var lastAppliedRotated: Boolean? = null
 
     private val retryRunnable = Runnable {
         if (isVisible() && !userPaused) {
@@ -89,22 +113,34 @@ class HdPlayerOverlay(
     }
 
     init {
-        rootView = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
+        rootView = FrameLayout(activity).apply {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setBackgroundColor(Color.rgb(5, 11, 22))
+            setBackgroundColor(Color.rgb(4, 9, 18))
             visibility = View.GONE
             isClickable = true
             isFocusable = true
             keepScreenOn = true
+            clipChildren = false
+            clipToPadding = false
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                applyPlayerLayout()
+            }
         }
 
-        val topBar = LinearLayout(activity).apply {
+        playerCanvas = FrameLayout(activity).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundColor(Color.BLACK)
+            clipChildren = true
+            clipToPadding = false
+        }
+
+        // --- Normal Mode Top Bar ---
+        normalTopBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             setBackgroundColor(Color.rgb(8, 22, 44))
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             minimumHeight = dp(56)
         }
 
@@ -125,7 +161,7 @@ class HdPlayerOverlay(
         val titleGroup = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(8), 0, dp(8), 0)
+            setPadding(dp(6), 0, dp(6), 0)
         }
         val titleText = TextView(activity).apply {
             text = "بث الكامل HD"
@@ -146,17 +182,18 @@ class HdPlayerOverlay(
         titleGroup.addView(titleText)
         titleGroup.addView(statusBadge)
 
-        rotateButton = Button(activity).apply {
-            text = "⛶"
-            contentDescription = "تدوير شاشة الفيديو"
+        expandButton = Button(activity).apply {
+            text = "⛶ تكبير"
+            contentDescription = "تكبير عرض الفيديو أفقياً داخل المشغل"
             setTextColor(Color.rgb(124, 236, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
             isAllCaps = false
             minHeight = dp(48)
             minWidth = dp(48)
             setPadding(dp(10), dp(4), dp(10), dp(4))
             background = roundedBg(Color.rgb(16, 44, 75), Color.rgb(42, 134, 178), dp(12))
-            setOnClickListener { toggleOrientation() }
+            setOnClickListener { toggleHorizontalExpand() }
         }
 
         val reloadButton = Button(activity).apply {
@@ -172,28 +209,39 @@ class HdPlayerOverlay(
             setOnClickListener { reconnectStream() }
         }
 
-        topBar.addView(backButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        topBar.addView(titleGroup, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        topBar.addView(rotateButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
-        topBar.addView(reloadButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        normalTopBar.addView(backButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        normalTopBar.addView(titleGroup, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        normalTopBar.addView(expandButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+        normalTopBar.addView(reloadButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        val divider = View(activity).apply {
+        normalTopDivider = View(activity).apply {
             setBackgroundColor(Color.argb(120, 18, 188, 232))
         }
 
+        // --- Video Stage (TextureView supports clean in-player horizontal expansion with zero SurfaceView glitches) ---
         stageContainer = FrameLayout(activity).apply {
             setBackgroundColor(Color.BLACK)
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateVideoLayout() }
+            setOnClickListener {
+                if (isCinemaMode()) {
+                    cinemaHudVisible = !cinemaHudVisible
+                    updateCinemaHudVisibility()
+                }
+            }
         }
 
-        surfaceView = SurfaceView(activity).apply {
+        textureView = TextureView(activity).apply {
             keepScreenOn = true
-            holder.addCallback(object : SurfaceHolder.Callback {
-                override fun surfaceCreated(holder: SurfaceHolder) {
+            isOpaque = true
+            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+                    runCatching { videoSurface?.release() }
+                    val newSurface = Surface(surfaceTexture)
+                    videoSurface = newSurface
                     surfaceReady = true
                     val mp = mediaPlayer
                     if (mp != null) {
-                        runCatching { mp.setDisplay(holder) }
+                        runCatching { mp.setSurface(newSurface) }
                         if (isPrepared && !userPaused && !mp.isPlaying) {
                             runCatching { mp.start() }
                         }
@@ -203,15 +251,20 @@ class HdPlayerOverlay(
                     updateVideoLayout()
                 }
 
-                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
                     updateVideoLayout()
                 }
 
-                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
                     surfaceReady = false
-                    runCatching { mediaPlayer?.setDisplay(null) }
+                    runCatching { mediaPlayer?.setSurface(null) }
+                    runCatching { videoSurface?.release() }
+                    videoSurface = null
+                    return true
                 }
-            })
+
+                override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+            }
         }
 
         loadingText = TextView(activity).apply {
@@ -282,11 +335,12 @@ class HdPlayerOverlay(
             addView(errActions)
         }
 
-        stageContainer.addView(surfaceView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        stageContainer.addView(textureView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         stageContainer.addView(loadingOverlay, FrameLayout.LayoutParams(-1, -1))
         stageContainer.addView(errorOverlay, FrameLayout.LayoutParams(-1, -1))
 
-        val controlDeck = LinearLayout(activity).apply {
+        // --- Normal Portrait Bottom Control Deck ---
+        normalControlDeck = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             setBackgroundColor(Color.rgb(8, 22, 44))
@@ -370,10 +424,7 @@ class HdPlayerOverlay(
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             setPadding(0, dp(2), 0, dp(8))
         }
-        presetMuteBtn = makePresetButton("🔇 كتم") {
-            if (currentVolumePercent == 0) setVolumePercent(lastNonZeroVolume.coerceAtLeast(100))
-            else setVolumePercent(0)
-        }
+        presetMuteBtn = makePresetButton("🔇 كتم") { toggleMute() }
         preset100Btn = makePresetButton("100%") { setVolumePercent(100) }
         preset150Btn = makePresetButton("🔊 150%") { setVolumePercent(150) }
         preset200Btn = makePresetButton("🔥 200%") { setVolumePercent(200) }
@@ -395,9 +446,7 @@ class HdPlayerOverlay(
             togglePlayPause()
         }
         aspectButton = makeActionButton("ملائمة الشاشة", Color.rgb(18, 47, 78), Color.WHITE) {
-            fillMode = !fillMode
-            aspectButton.text = if (fillMode) "ملء الشاشة" else "ملائمة الشاشة"
-            updateVideoLayout()
+            toggleAspectMode()
         }
         val vlcBtn = makeActionButton("VLC", Color.rgb(184, 98, 12), Color.WHITE) {
             onExternalPlayerRequested(currentStreamUrl, "org.videolan.vlc")
@@ -413,15 +462,140 @@ class HdPlayerOverlay(
         playbackRow.addView(vlcBtn, LinearLayout.LayoutParams(actionLp))
         playbackRow.addView(mxBtn, LinearLayout.LayoutParams(actionLp))
 
-        controlDeck.addView(volumeHeader)
-        controlDeck.addView(sliderRow)
-        controlDeck.addView(presetRow)
-        controlDeck.addView(playbackRow)
+        normalControlDeck.addView(volumeHeader)
+        normalControlDeck.addView(sliderRow)
+        normalControlDeck.addView(presetRow)
+        normalControlDeck.addView(playbackRow)
 
-        rootView.addView(topBar, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
-        rootView.addView(divider, LinearLayout.LayoutParams(-1, dp(1)))
-        rootView.addView(stageContainer, LinearLayout.LayoutParams(-1, 0, 1f))
-        rootView.addView(controlDeck, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
+        // --- Horizontal Cinema Floating Top Bar (translucent overlay, zero video squeeze) ---
+        cinemaTopBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundColor(Color.argb(198, 6, 20, 40))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            visibility = View.GONE
+            isClickable = true
+        }
+        val cinemaBackBtn = makeCompactButton("→ رجوع", Color.argb(220, 16, 44, 75), Color.rgb(42, 134, 178), Color.rgb(218, 246, 255)) {
+            close()
+        }
+        val cinemaTitleWrap = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        val cinemaTitle = TextView(activity).apply {
+            text = "بث الكامل HD  "
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+        }
+        cinemaStatusBadge = TextView(activity).apply {
+            text = "● جاري الاتصال..."
+            setTextColor(Color.rgb(255, 198, 92))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+        }
+        cinemaTitleWrap.addView(cinemaTitle)
+        cinemaTitleWrap.addView(cinemaStatusBadge)
+
+        cinemaAspectBtn = makeCompactButton("ملائمة", Color.argb(220, 18, 47, 78), Color.rgb(42, 134, 178), Color.WHITE) {
+            toggleAspectMode()
+        }
+        val cinemaReloadBtn = makeCompactButton("↻", Color.argb(220, 16, 44, 75), Color.rgb(42, 134, 178), Color.rgb(124, 236, 255)) {
+            reconnectStream()
+        }
+        val cinemaCollapseBtn = makeCompactButton("⤡ تصغير", Color.argb(225, 18, 56, 90), Color.rgb(0, 212, 255), Color.rgb(180, 246, 255)) {
+            toggleHorizontalExpand()
+        }
+
+        cinemaTopBar.addView(cinemaBackBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
+        cinemaTopBar.addView(cinemaTitleWrap, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        cinemaTopBar.addView(cinemaAspectBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginEnd = dp(6) })
+        cinemaTopBar.addView(cinemaReloadBtn, LinearLayout.LayoutParams(dp(44), dp(40)).apply { marginEnd = dp(6) })
+        cinemaTopBar.addView(cinemaCollapseBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
+
+        // --- Horizontal Cinema Floating Bottom Bar (single compact row: Play/Pause + Volume 0-200% + Boost + VLC/MX) ---
+        cinemaBottomBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundColor(Color.argb(210, 6, 20, 40))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            visibility = View.GONE
+            isClickable = true
+        }
+        cinemaPlayPauseBtn = makeCompactButton("⏸", Color.rgb(19, 201, 243), Color.rgb(19, 201, 243), Color.rgb(4, 25, 42)) {
+            togglePlayPause()
+        }
+        cinemaMuteBtn = makeCompactButton("🔊", Color.argb(220, 16, 44, 75), Color.rgb(42, 134, 178), Color.WHITE) {
+            toggleMute()
+        }
+        cinemaVolumeSeekBar = SeekBar(activity).apply {
+            max = MAX_VOLUME_PERCENT
+            progress = currentVolumePercent
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            contentDescription = "شريط مستوى الصوت وتضخيم الصوت حتى 200 بالمئة"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        setVolumePercent(progress, updateSeekBar = false)
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+        }
+        cinemaVolumeLabel = TextView(activity).apply {
+            text = "100%"
+            setTextColor(Color.rgb(88, 240, 198))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = roundedBg(Color.rgb(12, 42, 68), Color.rgb(36, 210, 160), dp(10))
+        }
+        cinemaPreset150Btn = makeCompactButton("150%", Color.argb(220, 16, 42, 72), Color.rgb(42, 114, 156), Color.WHITE) {
+            setVolumePercent(150)
+        }
+        cinemaPreset200Btn = makeCompactButton("200%", Color.argb(220, 16, 42, 72), Color.rgb(42, 114, 156), Color.WHITE) {
+            setVolumePercent(200)
+        }
+        val cinemaVlcBtn = makeCompactButton("VLC", Color.rgb(184, 98, 12), Color.rgb(184, 98, 12), Color.WHITE) {
+            onExternalPlayerRequested(currentStreamUrl, "org.videolan.vlc")
+        }
+        val cinemaMxBtn = makeCompactButton("MX", Color.rgb(25, 118, 210), Color.rgb(25, 118, 210), Color.WHITE) {
+            onExternalPlayerRequested(currentStreamUrl, "com.mxtech.videoplayer.ad")
+        }
+
+        cinemaBottomBar.addView(cinemaPlayPauseBtn, LinearLayout.LayoutParams(dp(44), dp(40)).apply { marginEnd = dp(6) })
+        cinemaBottomBar.addView(cinemaMuteBtn, LinearLayout.LayoutParams(dp(44), dp(40)).apply { marginEnd = dp(6) })
+        cinemaBottomBar.addView(cinemaVolumeSeekBar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        cinemaBottomBar.addView(cinemaVolumeLabel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+        cinemaBottomBar.addView(cinemaPreset150Btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginEnd = dp(4) })
+        cinemaBottomBar.addView(cinemaPreset200Btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginEnd = dp(6) })
+        cinemaBottomBar.addView(cinemaVlcBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginEnd = dp(4) })
+        cinemaBottomBar.addView(cinemaMxBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)))
+
+        // --- Assemble Normal Portrait Container + Overlay Bars inside playerCanvas ---
+        val portraitShell = LinearLayout(activity).apply {
+            tag = "portrait_shell"
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        portraitShell.addView(normalTopBar, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
+        portraitShell.addView(normalTopDivider, LinearLayout.LayoutParams(-1, dp(1)))
+        portraitShell.addView(stageContainer, LinearLayout.LayoutParams(-1, 0, 1f))
+        portraitShell.addView(normalControlDeck, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        playerCanvas.addView(portraitShell, FrameLayout.LayoutParams(-1, -1))
+        playerCanvas.addView(cinemaTopBar, FrameLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        playerCanvas.addView(cinemaBottomBar, FrameLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+
+        rootView.addView(playerCanvas, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
 
         refreshVolumeUi()
     }
@@ -434,6 +608,8 @@ class HdPlayerOverlay(
         currentStreamUrl = url.ifBlank { HD_STREAM_URL }
         userPaused = false
         retryDelayMs = 2500L
+        horizontalExpanded = false
+        cinemaHudVisible = true
         currentVolumePercent = initialVolumePercent.coerceIn(0, MAX_VOLUME_PERCENT)
         if (currentVolumePercent > 0) lastNonZeroVolume = currentVolumePercent
         refreshVolumeUi()
@@ -441,6 +617,7 @@ class HdPlayerOverlay(
         val alreadyPlaying = isVisible() && isPrepared && mediaPlayer?.isPlaying == true
         rootView.visibility = View.VISIBLE
         rootView.bringToFront()
+        applyPlayerLayout(force = true)
         if (alreadyPlaying) {
             applyVolumeToPlayer()
             return
@@ -456,6 +633,12 @@ class HdPlayerOverlay(
 
     fun handleBack(): Boolean {
         if (!isVisible()) return false
+        if (horizontalExpanded) {
+            horizontalExpanded = false
+            cinemaHudVisible = true
+            applyPlayerLayout(force = true)
+            return true
+        }
         close()
         return true
     }
@@ -464,12 +647,10 @@ class HdPlayerOverlay(
         mainHandler.removeCallbacks(retryRunnable)
         mainHandler.removeCallbacks(loadingTimeoutRunnable)
         userPaused = false
+        horizontalExpanded = false
+        cinemaHudVisible = true
         releasePlayer()
         abandonAudioFocus()
-        if (landscapeLocked) {
-            landscapeLocked = false
-            runCatching { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
-        }
         rootView.visibility = View.GONE
         hideLoading()
         showErrorHidden()
@@ -489,6 +670,7 @@ class HdPlayerOverlay(
 
     fun onResume() {
         if (!isVisible()) return
+        applyPlayerLayout(force = true)
         if (userPaused) {
             updatePlayPauseButton()
             return
@@ -496,8 +678,8 @@ class HdPlayerOverlay(
         val mp = mediaPlayer
         if (mp != null && isPrepared) {
             requestAudioFocus()
-            if (surfaceReady) {
-                runCatching { mp.setDisplay(surfaceView.holder) }
+            videoSurface?.takeIf { surfaceReady }?.let { surface ->
+                runCatching { mp.setSurface(surface) }
             }
             runCatching { mp.start() }.onFailure { reconnectStream() }
             applyVolumeToPlayer()
@@ -512,7 +694,80 @@ class HdPlayerOverlay(
         mainHandler.removeCallbacks(retryRunnable)
         mainHandler.removeCallbacks(loadingTimeoutRunnable)
         releasePlayer()
+        runCatching { videoSurface?.release() }
+        videoSurface = null
         abandonAudioFocus()
+    }
+
+    private fun isPhysicallyLandscape(): Boolean = rootView.width > rootView.height && rootView.width > 0
+
+    private fun isCinemaMode(): Boolean = horizontalExpanded || isPhysicallyLandscape()
+
+    private fun toggleHorizontalExpand() {
+        horizontalExpanded = !horizontalExpanded
+        cinemaHudVisible = true
+        applyPlayerLayout(force = true)
+    }
+
+    private fun toggleAspectMode() {
+        fillMode = !fillMode
+        val label = if (fillMode) "ملء الشاشة" else "ملائمة الشاشة"
+        aspectButton.text = label
+        cinemaAspectBtn.text = if (fillMode) "ملء" else "ملائمة"
+        updateVideoLayout()
+    }
+
+    private fun toggleMute() {
+        if (currentVolumePercent == 0) setVolumePercent(lastNonZeroVolume.coerceAtLeast(100))
+        else setVolumePercent(0)
+    }
+
+    private fun applyPlayerLayout(force: Boolean = false) {
+        val rootW = rootView.width
+        val rootH = rootView.height
+        if (rootW <= 0 || rootH <= 0) return
+
+        val physicallyLandscape = rootW > rootH
+        val cinema = horizontalExpanded || physicallyLandscape
+        val rotateInner = horizontalExpanded && !physicallyLandscape
+        val targetW = if (rotateInner) rootH else rootW
+        val targetH = if (rotateInner) rootW else rootH
+
+        if (!force &&
+            targetW == lastCanvasW &&
+            targetH == lastCanvasH &&
+            cinema == lastAppliedCinemaMode &&
+            rotateInner == lastAppliedRotated
+        ) {
+            return
+        }
+        lastCanvasW = targetW
+        lastCanvasH = targetH
+        lastAppliedCinemaMode = cinema
+        lastAppliedRotated = rotateInner
+
+        val lp = (playerCanvas.layoutParams as? FrameLayout.LayoutParams)
+            ?: FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+        lp.width = targetW
+        lp.height = targetH
+        lp.gravity = Gravity.CENTER
+        playerCanvas.layoutParams = lp
+        playerCanvas.rotation = if (rotateInner) 90f else 0f
+
+        normalTopBar.visibility = if (cinema) View.GONE else View.VISIBLE
+        normalTopDivider.visibility = if (cinema) View.GONE else View.VISIBLE
+        normalControlDeck.visibility = if (cinema) View.GONE else View.VISIBLE
+        expandButton.text = if (horizontalExpanded) "⤡ تصغير" else "⛶ تكبير"
+
+        updateCinemaHudVisibility()
+        playerCanvas.requestLayout()
+        stageContainer.post { updateVideoLayout() }
+    }
+
+    private fun updateCinemaHudVisibility() {
+        val show = isCinemaMode() && cinemaHudVisible
+        cinemaTopBar.visibility = if (show) View.VISIBLE else View.GONE
+        cinemaBottomBar.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     private fun reconnectStream() {
@@ -543,8 +798,8 @@ class HdPlayerOverlay(
                         .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                         .build()
                 )
-                if (surfaceReady) {
-                    setDisplay(surfaceView.holder)
+                videoSurface?.takeIf { surfaceReady }?.let { surface ->
+                    setSurface(surface)
                 }
                 setScreenOnWhilePlaying(true)
                 setDataSource(activity, Uri.parse(url))
@@ -637,8 +892,11 @@ class HdPlayerOverlay(
             lastNonZeroVolume = clamped
             ensureAudibleDeviceStream()
         }
-        if (updateSeekBar && volumeSeekBar.progress != clamped) {
-            volumeSeekBar.progress = clamped
+        if (updateSeekBar || volumeSeekBar.progress != clamped) {
+            if (volumeSeekBar.progress != clamped) volumeSeekBar.progress = clamped
+        }
+        if (updateSeekBar || cinemaVolumeSeekBar.progress != clamped) {
+            if (cinemaVolumeSeekBar.progress != clamped) cinemaVolumeSeekBar.progress = clamped
         }
         applyVolumeToPlayer()
         refreshVolumeUi()
@@ -690,6 +948,9 @@ class HdPlayerOverlay(
             boosted -> "🔥 $pct% مضخّم"
             else -> "🔊 $pct%"
         }
+        cinemaVolumeLabel.text = "$pct%"
+        cinemaMuteBtn.text = if (muted) "🔇" else "🔊"
+
         val labelColor = when {
             muted -> Color.rgb(255, 130, 130)
             boosted -> Color.rgb(255, 208, 72)
@@ -702,11 +963,15 @@ class HdPlayerOverlay(
         }
         volumeLabel.setTextColor(labelColor)
         volumeLabel.background = roundedBg(Color.rgb(12, 36, 62), borderColor, dp(10))
+        cinemaVolumeLabel.setTextColor(labelColor)
+        cinemaVolumeLabel.background = roundedBg(Color.rgb(12, 36, 62), borderColor, dp(10))
 
         stylePreset(presetMuteBtn, muted, Color.rgb(186, 58, 78))
         stylePreset(preset100Btn, pct == 100, Color.rgb(19, 178, 152))
         stylePreset(preset150Btn, pct == 150, Color.rgb(228, 152, 20))
         stylePreset(preset200Btn, pct == 200, Color.rgb(220, 88, 42))
+        stylePreset(cinemaPreset150Btn, pct == 150, Color.rgb(228, 152, 20))
+        stylePreset(cinemaPreset200Btn, pct == 200, Color.rgb(220, 88, 42))
     }
 
     private fun stylePreset(btn: Button, active: Boolean, activeColor: Int) {
@@ -741,17 +1006,7 @@ class HdPlayerOverlay(
     private fun updatePlayPauseButton() {
         val playing = mediaPlayer?.isPlaying == true && !userPaused
         playPauseButton.text = if (playing) "⏸ إيقاف" else "▶ تشغيل"
-    }
-
-    private fun toggleOrientation() {
-        landscapeLocked = !landscapeLocked
-        runCatching {
-            activity.requestedOrientation = if (landscapeLocked) {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            } else {
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
-        }
+        cinemaPlayPauseBtn.text = if (playing) "⏸" else "▶"
     }
 
     private fun updateVideoLayout() {
@@ -759,7 +1014,7 @@ class HdPlayerOverlay(
         val containerH = stageContainer.height
         if (containerW <= 0 || containerH <= 0 || videoWidth <= 0 || videoHeight <= 0) return
 
-        val lp = surfaceView.layoutParams as? FrameLayout.LayoutParams ?: return
+        val lp = textureView.layoutParams as? FrameLayout.LayoutParams ?: return
         if (fillMode) {
             lp.width = containerW
             lp.height = containerH
@@ -775,7 +1030,7 @@ class HdPlayerOverlay(
             }
         }
         lp.gravity = Gravity.CENTER
-        surfaceView.layoutParams = lp
+        textureView.layoutParams = lp
     }
 
     private fun requestAudioFocus() {
@@ -817,7 +1072,7 @@ class HdPlayerOverlay(
         runCatching { loudnessEnhancer?.release() }
         loudnessEnhancer = null
         mediaPlayer?.let { mp ->
-            runCatching { mp.setDisplay(null) }
+            runCatching { mp.setSurface(null) }
             runCatching { if (mp.isPlaying) mp.stop() }
             runCatching { mp.reset() }
             runCatching { mp.release() }
@@ -848,6 +1103,8 @@ class HdPlayerOverlay(
     private fun updateStatus(text: String, color: Int) {
         statusBadge.text = text
         statusBadge.setTextColor(color)
+        cinemaStatusBadge.text = text
+        cinemaStatusBadge.setTextColor(color)
     }
 
     private fun makePresetButton(label: String, onClick: () -> Unit): Button {
@@ -874,6 +1131,21 @@ class HdPlayerOverlay(
             minHeight = dp(48)
             setPadding(dp(6), dp(4), dp(6), dp(4))
             background = roundedBg(bgColor, bgColor, dp(12))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeCompactButton(label: String, fillColor: Int, strokeColor: Int, txtColor: Int, onClick: () -> Unit): Button {
+        return Button(activity).apply {
+            text = label
+            setTextColor(txtColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
+            minHeight = dp(40)
+            minWidth = dp(44)
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            background = roundedBg(fillColor, strokeColor, dp(10))
             setOnClickListener { onClick() }
         }
     }
