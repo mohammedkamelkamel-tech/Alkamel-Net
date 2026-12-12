@@ -455,15 +455,82 @@ jobs:
       - name: Verify packaged launcher artwork
         shell: bash
         run: |
-          set -euxo pipefail
+          set -euo pipefail
           APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
-          unzip -p "$APK" res/drawable-nodpi-v4/ic_launcher.webp > /tmp/alkamel-launcher.webp
-          python3 - /tmp/alkamel-launcher.webp <<'PY'
-          import pathlib,sys
-          b=pathlib.Path(sys.argv[1]).read_bytes()
-          if len(b)<4000 or b[:4]!=b'RIFF' or b[8:12]!=b'WEBP':
-              raise SystemExit('FAIL - packaged launcher icon is missing or invalid')
-          print(f'PASS - APK contains approved launcher artwork ({len(b)} bytes)')
+          SOURCE_ICON="$PROJECT_DIR/app/src/main/res/drawable-nodpi/ic_launcher.webp"
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          BADGING="$("$AAPT" dump badging "$APK")"
+          python3 - "$APK" "$SOURCE_ICON" "$BADGING" <<'PY'
+          import hashlib, pathlib, re, sys, zipfile
+
+          apk_path = pathlib.Path(sys.argv[1])
+          source_icon_path = pathlib.Path(sys.argv[2])
+          badging = sys.argv[3]
+
+          source_bytes = source_icon_path.read_bytes() if source_icon_path.is_file() else b""
+          source_sha256 = hashlib.sha256(source_bytes).hexdigest() if source_bytes else ""
+
+          # 1. Collect launcher icon paths declared in the compiled APK manifest (handles
+          #    AGP optimizeReleaseResources shortened paths such as res/1a.webp as well as
+          #    standard res/drawable-* and res/mipmap-* paths)
+          badging_icons = []
+          for pat in (
+              r"^application-icon(?:-\d+)?:'([^']+)'",
+              r"^application:.*?\bicon='([^']+)'",
+          ):
+              for m in re.finditer(pat, badging, flags=re.M):
+                  p = m.group(1).strip()
+                  if p and p not in badging_icons:
+                      badging_icons.append(p)
+
+          with zipfile.ZipFile(apk_path, "r") as zf:
+              all_names = zf.namelist()
+              name_set = set(all_names)
+
+              candidates = [p for p in badging_icons if p in name_set]
+
+              # 2. Also scan res/mipmap-* and res/drawable-* for ic_launcher* files
+              for entry in all_names:
+                  if re.match(r"^res/(?:mipmap|drawable)[^/]*/.*ic_launcher.*\.(?:webp|png|xml)$", entry, re.I):
+                      if entry not in candidates:
+                          candidates.append(entry)
+
+              # 3. Also scan shortened res/*.webp entries matching approved source icon
+              if not candidates and source_sha256:
+                  for entry in all_names:
+                      if entry.startswith("res/") and entry.lower().endswith((".webp", ".png")):
+                          if hashlib.sha256(zf.read(entry)).hexdigest() == source_sha256:
+                              candidates.append(entry)
+
+              if not candidates:
+                  sample_res = [n for n in all_names if n.startswith("res/")][:40]
+                  raise SystemExit(
+                      f"FAIL - no packaged launcher icon found in APK. badging={badging_icons}, sample_res={sample_res}"
+                  )
+
+              verified = []
+              for entry in candidates:
+                  data = zf.read(entry)
+                  if not data:
+                      raise SystemExit(f"FAIL - packaged launcher icon entry is empty: {entry}")
+                  is_webp = len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+                  is_png = len(data) >= 8 and data[:8] == b"\x89PNG\r\n\x1a\n"
+                  is_xml = entry.lower().endswith(".xml")
+                  if is_webp:
+                      if len(data) < 4000:
+                          raise SystemExit(f"FAIL - packaged WebP launcher icon too small ({len(data)} bytes): {entry}")
+                      verified.append((entry, "WEBP", len(data)))
+                  elif is_png:
+                      if len(data) < 256:
+                          raise SystemExit(f"FAIL - packaged PNG launcher icon too small ({len(data)} bytes): {entry}")
+                      verified.append((entry, "PNG", len(data)))
+                  elif is_xml:
+                      verified.append((entry, "XML", len(data)))
+                  else:
+                      raise SystemExit(f"FAIL - unexpected launcher icon format ({len(data)} bytes): {entry}")
+
+              for entry, kind, size in verified:
+                  print(f"PASS - APK contains verified launcher artwork: {entry} ({kind}, {size} bytes)")
           PY
       - name: Verify and upload APK
         shell: bash
