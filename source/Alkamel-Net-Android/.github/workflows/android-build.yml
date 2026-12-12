@@ -2,6 +2,15 @@ name: Alkamel-Net Android Build
 
 on:
   workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'Optional explicit versionCode; leave blank for automatic monotonic increment'
+        required: false
+        type: string
+      version_name:
+        description: 'Optional semantic versionName; leave blank to keep source versionName'
+        required: false
+        type: string
   push:
     branches: [ main, master ]
 
@@ -36,6 +45,7 @@ jobs:
         run: |
           grep -q 'minSdk = 24' app/build.gradle.kts
           grep -q 'targetSdk = 35' app/build.gradle.kts
+          grep -q 'applicationId = "com.mohammedkamel.alkamelnet.portal2026"' app/build.gradle.kts
           grep -q 'rootProject.name = "Alkamel-Net"' settings.gradle.kts
           test -s app/src/main/assets/home.html
           test -s app/src/main/assets/hd/index.html
@@ -43,33 +53,139 @@ jobs:
       - name: Validate app assets and JavaScript
         run: python3 scripts/validate_project.py
 
-      - name: Build debug APK
-        run: gradle --no-daemon --stacktrace :app:assembleDebug
-
-      - name: Verify APK
+      - name: Compute monotonic versionCode and preserve fixed applicationId
+        shell: bash
+        env:
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
         run: |
-          test -s app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk Alkamel-Net.apk
+          set -euo pipefail
+          python3 - app/build.gradle.kts <<'PY'
+          import os, pathlib, re, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text(encoding="utf-8")
+          m_id = re.search(r'(?m)^\s*applicationId\s*=\s*"([^"]+)"', s)
+          if not m_id or m_id.group(1) != "com.mohammedkamel.alkamelnet.portal2026":
+              raise SystemExit(f"Unexpected applicationId: {m_id.group(1) if m_id else None}")
+          m_ver = re.search(r'(?m)^\s*versionName\s*=\s*"([^"]+)"', s)
+          m_code = re.search(r'(?m)^\s*versionCode\s*=\s*(\d+)', s)
+          if not m_ver or not m_code:
+              raise SystemExit("Missing versionName/versionCode in app/build.gradle.kts")
+          base_code = int(m_code.group(1))
+          run_number = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
+          manual_code = os.environ.get("INPUT_VERSION_CODE", "").strip()
+          if manual_code:
+              if not manual_code.isdigit() or int(manual_code) <= base_code:
+                  raise SystemExit(f"Manual version_code ({manual_code}) must be an integer > {base_code}")
+              new_code = int(manual_code)
+          else:
+              new_code = base_code + run_number
+          manual_name = os.environ.get("INPUT_VERSION_NAME", "").strip()
+          new_name = manual_name if manual_name else m_ver.group(1)
+          if not re.fullmatch(r"\d+\.\d+\.\d+", new_name):
+              raise SystemExit(f"Invalid semantic versionName: {new_name}")
+          s, n1 = re.subn(r'(?m)^(\s*versionCode\s*=\s*)\d+', rf'\g<1>{new_code}', s, count=1)
+          s, n2 = re.subn(r'(?m)^(\s*versionName\s*=\s*)"[^"]+"', rf'\g<1>"{new_name}"', s, count=1)
+          if n1 != 1 or n2 != 1:
+              raise SystemExit("Failed to update versionCode/versionName")
+          p.write_text(s, encoding="utf-8")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"APP_VERSION={new_name}\n")
+              env.write(f"VERSION_CODE={new_code}\n")
+              env.write(f"ALKAMEL_VERSION_CODE={new_code}\n")
+              env.write(f"ALKAMEL_VERSION_NAME={new_name}\n")
+          print(f"Configured fixed applicationId and monotonic version {new_name} (versionCode={new_code})")
+          PY
 
-      - name: Upload installable APK
+      - name: Decode and verify fixed release keystore
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -z "${KEYSTORE_BASE64:-}" ] && missing+=("KEYSTORE_BASE64")
+          [ -z "${STORE_PASSWORD:-}" ] && missing+=("STORE_PASSWORD")
+          [ -z "${KEY_ALIAS:-}" ] && missing+=("KEY_ALIAS")
+          [ -z "${KEY_PASSWORD:-}" ] && missing+=("KEY_PASSWORD")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "ERROR: Missing required GitHub Secrets for fixed release signing: ${missing[*]}"
+            echo "Add KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/alkamel-release.jks"
+          python3 - "$KEYSTORE_PATH" <<'PY'
+          import base64, os, pathlib, re, sys
+          raw = re.sub(r"\s+", "", os.environ["KEYSTORE_BASE64"])
+          data = base64.b64decode(raw, validate=True)
+          if len(data) < 64:
+              raise SystemExit("Decoded keystore is unexpectedly small")
+          out = pathlib.Path(sys.argv[1])
+          out.write_bytes(data)
+          os.chmod(out, 0o600)
+          PY
+          CERT_INFO="$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS")"
+          CERT_SHA256="$(printf '%s\n' "$CERT_INFO" | awk -F'SHA256: ' '/SHA256:/{gsub(/[:[:space:]]/,"",$2); print tolower($2); exit}')"
+          test -n "$CERT_SHA256"
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+          echo "PASS - verified fixed release keystore (alias=$KEY_ALIAS, SHA-256=$CERT_SHA256)"
+
+      - name: Build signed release APK
+        shell: bash
+        env:
+          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace :app:assembleRelease
+
+      - name: Verify signed release APK and certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -n 1)"
+          VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK")"
+          printf '%s\n' "$VERIFY_OUT"
+          ACTUAL_SHA256="$(printf '%s\n' "$VERIFY_OUT" | awk '/Signer #1 certificate SHA-256 digest:/{print tolower($NF); exit}')"
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "FAIL - APK signing certificate ($ACTUAL_SHA256) does not match fixed keystore ($EXPECTED_CERT_SHA256)"
+            exit 1
+          fi
+          echo "PASS - APK verified with fixed release certificate ($ACTUAL_SHA256)"
+          cp "$APK" "Alkamel-Net-v${APP_VERSION}-code${VERSION_CODE}.apk"
+
+      - name: Upload installable signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: Alkamel-Net-APK
-          path: Alkamel-Net.apk
+          name: Alkamel-Net-APK-v${{ env.APP_VERSION }}-code${{ env.VERSION_CODE }}
+          path: Alkamel-Net-v${{ env.APP_VERSION }}-code${{ env.VERSION_CODE }}.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Package complete Android Studio project
+      - name: Package complete Android project
         run: |
-          zip -r Alkamel-Net-Android-Studio-Project.zip app .github .gitignore build.gradle.kts settings.gradle.kts gradle.properties README.md
+          zip -r "Alkamel-Net-Android-Studio-Project-v${APP_VERSION}-code${VERSION_CODE}.zip" app .github .gitignore build.gradle.kts settings.gradle.kts gradle.properties README.md -x '*.jks' '*.keystore' '*.p12' '*keystore.properties' '*signing.properties' '*/build/*'
 
       - name: Verify source archive
-        run: unzip -t Alkamel-Net-Android-Studio-Project.zip
+        run: unzip -t "Alkamel-Net-Android-Studio-Project-v${APP_VERSION}-code${VERSION_CODE}.zip"
 
       - name: Upload complete source project
         uses: actions/upload-artifact@v4
         with:
-          name: Alkamel-Net-Source
-          path: Alkamel-Net-Android-Studio-Project.zip
+          name: Alkamel-Net-Source-v${{ env.APP_VERSION }}-code${{ env.VERSION_CODE }}
+          path: Alkamel-Net-Android-Studio-Project-v${{ env.APP_VERSION }}-code${{ env.VERSION_CODE }}.zip
           if-no-files-found: error
           retention-days: 30
+
+      - name: Clean up decoded keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/alkamel-release.jks"

@@ -1,6 +1,15 @@
 name: Build Alkamel-Net APK from the single project version
 on:
   workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'Optional explicit versionCode (> 84); leave blank for automatic monotonic increment'
+        required: false
+        type: string
+      version_name:
+        description: 'Optional semantic versionName (e.g. 2.0.1); leave blank to keep source versionName'
+        required: false
+        type: string
   pull_request:
     branches: [main]
     paths:
@@ -194,27 +203,58 @@ jobs:
           ! grep -q "اعتماد السرعة المختارة" "$PROJECT_DIR/app/src/main/assets/home.html"
           ! grep -q "v.textContent=o.value" "$PROJECT_DIR/app/src/main/assets/home.html"
           python3 "$PROJECT_DIR/scripts/validate_project.py"
-      - name: Set package identity and preserve validated release version
+      - name: Set fixed package identity and monotonic versionCode
         shell: bash
+        env:
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
         run: |
-          set -euxo pipefail
+          set -euo pipefail
           GRADLE_FILE="$PROJECT_DIR/app/build.gradle.kts"
           test -f "$GRADLE_FILE"
           python3 - "$GRADLE_FILE" <<'PY'
-          import os,pathlib,re,sys
-          p=pathlib.Path(sys.argv[1]); s=p.read_text()
-          s,n=re.subn(r'(?m)^(\s*applicationId\s*=\s*)"[^"]+"',r'\1"com.mohammedkamel.alkamelnet.portal2026"',s)
-          if n!=1: raise SystemExit(f"Expected one applicationId, found {n}")
-          version=re.search(r'(?m)^\s*versionName\s*=\s*"([^"]+)"',s)
-          code=re.search(r'(?m)^\s*versionCode\s*=\s*(\d+)',s)
-          if not version or not code: raise SystemExit("Missing versionName/versionCode in Gradle")
-          if not re.fullmatch(r"\d+\.\d+\.\d+",version.group(1)): raise SystemExit("Invalid semantic versionName")
-          if int(code.group(1))<1: raise SystemExit("Invalid versionCode")
-          p.write_text(s)
-          with open(os.environ["GITHUB_ENV"],"a") as env:
-              env.write("APP_VERSION="+version.group(1)+"\n")
-              env.write("VERSION_CODE="+code.group(1)+"\n")
-          print(f"Application ID set; preserving source version {version.group(1)} ({code.group(1)})")
+          import os, pathlib, re, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text(encoding="utf-8")
+          s, n = re.subn(
+              r'(?m)^(\s*applicationId\s*=\s*)"[^"]+"',
+              r'\1"com.mohammedkamel.alkamelnet.portal2026"',
+              s,
+          )
+          if n != 1:
+              raise SystemExit(f"Expected one applicationId, found {n}")
+          version = re.search(r'(?m)^\s*versionName\s*=\s*"([^"]+)"', s)
+          code = re.search(r'(?m)^\s*versionCode\s*=\s*(\d+)', s)
+          if not version or not code:
+              raise SystemExit("Missing versionName/versionCode in Gradle")
+          base_code = int(code.group(1))
+          if base_code < 1:
+              raise SystemExit("Invalid base versionCode")
+          run_number = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
+          manual_code = os.environ.get("INPUT_VERSION_CODE", "").strip()
+          if manual_code:
+              if not manual_code.isdigit() or int(manual_code) <= base_code:
+                  raise SystemExit(
+                      f"Manual version_code ({manual_code}) must be an integer greater than base versionCode ({base_code})"
+                  )
+              new_code = int(manual_code)
+          else:
+              new_code = base_code + run_number
+          manual_name = os.environ.get("INPUT_VERSION_NAME", "").strip()
+          new_name = manual_name if manual_name else version.group(1)
+          if not re.fullmatch(r"\d+\.\d+\.\d+", new_name):
+              raise SystemExit(f"Invalid semantic versionName: {new_name}")
+          s, n1 = re.subn(r'(?m)^(\s*versionCode\s*=\s*)\d+', rf'\g<1>{new_code}', s, count=1)
+          s, n2 = re.subn(r'(?m)^(\s*versionName\s*=\s*)"[^"]+"', rf'\g<1>"{new_name}"', s, count=1)
+          if n1 != 1 or n2 != 1:
+              raise SystemExit("Failed to update versionCode/versionName in Gradle")
+          p.write_text(s, encoding="utf-8")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"APP_VERSION={new_name}\n")
+              env.write(f"VERSION_CODE={new_code}\n")
+              env.write(f"ALKAMEL_VERSION_CODE={new_code}\n")
+              env.write(f"ALKAMEL_VERSION_NAME={new_name}\n")
+          print(f"Fixed applicationId verified; monotonic upgrade version set to {new_name} (versionCode={new_code}, base={base_code}, run={run_number})")
           PY
       - uses: actions/setup-java@v4
         with:
@@ -229,6 +269,49 @@ jobs:
           api-level: 35
           build-tools: 35.0.0
           packages: platform-tools
+      - name: Decode and verify fixed release keystore from GitHub Secrets
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -z "${KEYSTORE_BASE64:-}" ] && missing+=("KEYSTORE_BASE64")
+          [ -z "${STORE_PASSWORD:-}" ] && missing+=("STORE_PASSWORD")
+          [ -z "${KEY_ALIAS:-}" ] && missing+=("KEY_ALIAS")
+          [ -z "${KEY_PASSWORD:-}" ] && missing+=("KEY_PASSWORD")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "ERROR: Missing required GitHub Secrets for fixed release signing: ${missing[*]}"
+            echo "Configure KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in Repository Settings -> Secrets and variables -> Actions."
+            echo "Refusing to generate a random or temporary keystore to protect in-place app upgrades."
+            exit 1
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/alkamel-release.jks"
+          python3 - "$KEYSTORE_PATH" <<'PY'
+          import base64, os, pathlib, re, sys
+          raw = re.sub(r"\s+", "", os.environ["KEYSTORE_BASE64"])
+          try:
+              data = base64.b64decode(raw, validate=True)
+          except Exception as exc:
+              raise SystemExit(f"Invalid KEYSTORE_BASE64 secret: {exc}")
+          if len(data) < 64:
+              raise SystemExit("Decoded keystore file is unexpectedly small")
+          out = pathlib.Path(sys.argv[1])
+          out.write_bytes(data)
+          os.chmod(out, 0o600)
+          PY
+          CERT_INFO="$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS")"
+          CERT_SHA256="$(printf '%s\n' "$CERT_INFO" | awk -F'SHA256: ' '/SHA256:/{gsub(/[:[:space:]]/,"",$2); print tolower($2); exit}')"
+          if [ -z "$CERT_SHA256" ]; then
+            echo "ERROR: Could not read SHA-256 certificate fingerprint for alias '$KEY_ALIAS' from decoded keystore."
+            exit 1
+          fi
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+          echo "PASS - decoded and verified fixed release keystore (alias=$KEY_ALIAS, SHA-256=$CERT_SHA256)"
       - name: Prepare Gradle
         shell: bash
         run: |
@@ -241,42 +324,65 @@ jobs:
             echo "No Gradle wrapper; using Gradle 8.9 from setup-gradle"
             gradle --version
           fi
-      - name: Build debug APK
+      - name: Build signed release APK
         shell: bash
+        env:
+          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
+          MQTT_USERNAME: ${{ secrets.MQTT_USERNAME }}
+          MQTT_PASSWORD: ${{ secrets.MQTT_PASSWORD }}
         run: |
-          set -euxo pipefail
+          set -euo pipefail
           cd "$PROJECT_DIR"
           if [ -f gradlew ]; then
-            ./gradlew --no-daemon --stacktrace :app:assembleDebug
+            ./gradlew --no-daemon --stacktrace :app:assembleRelease
           else
-            gradle --no-daemon --stacktrace :app:assembleDebug
+            gradle --no-daemon --stacktrace :app:assembleRelease
           fi
-      - name: Inspect APK package identity
+      - name: Inspect APK package identity and verify fixed signature
         shell: bash
         run: |
-          set -euxo pipefail
-          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          set -euo pipefail
+          APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
           AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort | tail -n 1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -n 1)"
           BADGING="$("$AAPT" dump badging "$APK")"
           printf '%s\n' "$BADGING" | grep -E "^(package:|application-label:|application-icon-)"
           python3 - "$PROJECT_DIR/app/build.gradle.kts" "$BADGING" <<'PY'
-          import pathlib,re,sys
-          gradle=pathlib.Path(sys.argv[1]).read_text()
-          badging=sys.argv[2]
-          name=re.search(r'(?m)^\s*versionName\s*=\s*"([^"]+)"',gradle)
-          code=re.search(r'(?m)^\s*versionCode\s*=\s*(\d+)',gradle)
-          if not name or not code: raise SystemExit("FAIL - missing source version")
-          match=re.search(r"^package:.*?versionCode='(\d+)'.*?versionName='([^']+)'",badging,re.M)
-          if not match: raise SystemExit("FAIL - APK version metadata missing")
-          if match.group(1)!=code.group(1) or match.group(2)!=name.group(1):
-              raise SystemExit(f"FAIL - APK version {match.group(2)} ({match.group(1)}) differs from source {name.group(1)} ({code.group(1)})")
-          print(f"PASS - APK version matches source: {name.group(1)} ({code.group(1)})")
+          import pathlib, re, sys
+          gradle = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          badging = sys.argv[2]
+          name = re.search(r'(?m)^\s*versionName\s*=\s*"([^"]+)"', gradle)
+          code = re.search(r'(?m)^\s*versionCode\s*=\s*(\d+)', gradle)
+          if not name or not code:
+              raise SystemExit("FAIL - missing source version")
+          pkg_match = re.search(r"^package:\s+name='([^']+)'.*?versionCode='(\d+)'.*?versionName='([^']+)'", badging, re.M)
+          if not pkg_match:
+              raise SystemExit("FAIL - APK package/version metadata missing")
+          if pkg_match.group(1) != "com.mohammedkamel.alkamelnet.portal2026":
+              raise SystemExit(f"FAIL - unexpected package name {pkg_match.group(1)}")
+          if pkg_match.group(2) != code.group(1) or pkg_match.group(3) != name.group(1):
+              raise SystemExit(
+                  f"FAIL - APK version {pkg_match.group(3)} ({pkg_match.group(2)}) differs from source {name.group(1)} ({code.group(1)})"
+              )
+          print(f"PASS - APK identity matches fixed package & version: {pkg_match.group(1)} v{name.group(1)} ({code.group(1)})")
           PY
+          VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK")"
+          printf '%s\n' "$VERIFY_OUT"
+          ACTUAL_SHA256="$(printf '%s\n' "$VERIFY_OUT" | awk '/Signer #1 certificate SHA-256 digest:/{print tolower($NF); exit}')"
+          if [ -z "$ACTUAL_SHA256" ] || [ "$ACTUAL_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "FAIL - APK signing certificate ($ACTUAL_SHA256) does not match fixed keystore ($EXPECTED_CERT_SHA256)"
+            exit 1
+          fi
+          echo "PASS - APK verified with fixed release signing certificate (SHA-256=$ACTUAL_SHA256)"
       - name: Verify packaged launcher artwork
         shell: bash
         run: |
           set -euxo pipefail
-          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
           unzip -p "$APK" res/drawable-nodpi-v4/ic_launcher.webp > /tmp/alkamel-launcher.webp
           python3 - /tmp/alkamel-launcher.webp <<'PY'
           import pathlib,sys
@@ -289,7 +395,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
           mkdir -p "$GITHUB_WORKSPACE/output"
           cp "$APK" "$GITHUB_WORKSPACE/output/Alkamel-Net-v${APP_VERSION}-code${VERSION_CODE}.apk"
@@ -299,8 +405,13 @@ jobs:
           set -euxo pipefail
           mkdir -p "$GITHUB_WORKSPACE/output"
           cd "$(dirname "$PROJECT_DIR")"
-          zip -qr "$GITHUB_WORKSPACE/output/Alkamel-Net-Android-Project-v${APP_VERSION}-code${VERSION_CODE}.zip" "$(basename "$PROJECT_DIR")" -x '*/.gradle/*' '*/build/*' '*/.idea/*' '*/local.properties'
-          test -s "$GITHUB_WORKSPACE/output/Alkamel-Net-Android-Project-v${APP_VERSION}-code${VERSION_CODE}.zip"
+          OUT_ZIP="$GITHUB_WORKSPACE/output/Alkamel-Net-Android-Project-v${APP_VERSION}-code${VERSION_CODE}.zip"
+          zip -qr "$OUT_ZIP" "$(basename "$PROJECT_DIR")" -x '*/.gradle/*' '*/build/*' '*/.idea/*' '*/local.properties' '*.jks' '*.keystore' '*.p12' '*keystore.properties' '*signing.properties'
+          test -s "$OUT_ZIP"
+          if unzip -Z1 "$OUT_ZIP" | grep -E '\.(jks|keystore|p12)$'; then
+            echo "FAIL - private keystore file leaked into project ZIP!"
+            exit 1
+          fi
       - name: Create single package with APK and project
         shell: bash
         run: |
@@ -313,7 +424,7 @@ jobs:
           test -s "$APK_NAME" && test -s "$PROJECT_NAME"
           mkdir -p "$PACKAGE_DIR"
           cp "$APK_NAME" "$PROJECT_NAME" "$PACKAGE_DIR/"
-          printf 'شبكة الكامل\nالإصدار: %s\nرقم الإصدار الداخلي: %s\nرقم تشغيل البناء: %s\n' "$APP_VERSION" "$VERSION_CODE" "$GITHUB_RUN_NUMBER" > "$PACKAGE_DIR/اقرأني.txt"
+          printf 'شبكة الكامل\nالإصدار: %s\nرقم الإصدار الداخلي: %s\nرقم تشغيل البناء: %s\nبصمة شهادة التوقيع الثابت (SHA-256): %s\n' "$APP_VERSION" "$VERSION_CODE" "$GITHUB_RUN_NUMBER" "$EXPECTED_CERT_SHA256" > "$PACKAGE_DIR/اقرأني.txt"
           zip -qr "$FULL_PACKAGE" "$PACKAGE_DIR"
           unzip -t "$FULL_PACKAGE"
           unzip -Z1 "$FULL_PACKAGE" | grep -F "$PACKAGE_DIR/$APK_NAME"
@@ -341,3 +452,7 @@ jobs:
             output/Alkamel-Net-Full-Package-v${{ env.APP_VERSION }}-code${{ env.VERSION_CODE }}.zip
           if-no-files-found: error
           retention-days: 7
+      - name: Clean up decoded release keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/alkamel-release.jks"

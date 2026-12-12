@@ -211,19 +211,157 @@ def patch_gradle(gradle_path: pathlib.Path) -> None:
     if not gradle_path.is_file():
         return
     text = gradle_path.read_text(encoding="utf-8")
+
+    # 1. Ensure required Java/Gradle imports for fixed release signing
+    for imp in (
+        "import java.io.File",
+        "import java.util.Base64",
+        "import org.gradle.api.GradleException",
+    ):
+        if imp not in text:
+            text = imp + "\n" + text
+
+    # 2. Support optional ALKAMEL_VERSION_CODE / ALKAMEL_VERSION_NAME env overrides
+    #    while preserving the literal base versionCode/versionName for validate_project.py
+    if "ALKAMEL_VERSION_CODE" not in text:
+        version_override = (
+            '        System.getenv("ALKAMEL_VERSION_CODE")?.trim()?.toIntOrNull()?.takeIf { it > 0 }?.let {\n'
+            '            versionCode = it\n'
+            '        }\n'
+            '        System.getenv("ALKAMEL_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }?.let {\n'
+            '            versionName = it\n'
+            '        }\n'
+        )
+        m_vname = re.search(r'(?m)^(\s*versionName\s*=\s*"[^"]+"\s*\n)', text)
+        if m_vname:
+            text = text[:m_vname.end()] + version_override + text[m_vname.end():]
+
+    # 3. Inject fixed release signingConfigs reading strictly from env / GitHub Secrets (no random keystore)
+    if 'create("release")' not in text and "hasCompleteReleaseSigning" not in text:
+        signing_block = '''
+    val releaseKeystoreBase64 = (
+        System.getenv("KEYSTORE_BASE64")
+            ?: System.getenv("ANDROID_KEYSTORE_BASE64")
+            ?: (project.findProperty("KEYSTORE_BASE64") as String?)
+    )?.trim().orEmpty()
+    val releaseKeystorePath = (
+        System.getenv("KEYSTORE_PATH")
+            ?: System.getenv("KEYSTORE_FILE")
+            ?: System.getenv("ANDROID_KEYSTORE_PATH")
+            ?: (project.findProperty("KEYSTORE_PATH") as String?)
+    )?.trim().orEmpty()
+    val releaseStorePassword = (
+        System.getenv("STORE_PASSWORD")
+            ?: System.getenv("KEYSTORE_PASSWORD")
+            ?: System.getenv("ANDROID_STORE_PASSWORD")
+            ?: (project.findProperty("STORE_PASSWORD") as String?)
+    )?.trim().orEmpty()
+    val releaseKeyAlias = (
+        System.getenv("KEY_ALIAS")
+            ?: System.getenv("ANDROID_KEY_ALIAS")
+            ?: (project.findProperty("KEY_ALIAS") as String?)
+    )?.trim().orEmpty()
+    val releaseKeyPassword = (
+        System.getenv("KEY_PASSWORD")
+            ?: System.getenv("ANDROID_KEY_PASSWORD")
+            ?: (project.findProperty("KEY_PASSWORD") as String?)
+    )?.trim().orEmpty()
+
+    val resolvedReleaseKeystoreFile: File? = when {
+        releaseKeystorePath.isNotEmpty() -> file(releaseKeystorePath)
+        releaseKeystoreBase64.isNotEmpty() -> {
+            val decoded = layout.buildDirectory.file("signing/alkamel-release.jks").get().asFile
+            decoded.parentFile.mkdirs()
+            val cleanB64 = releaseKeystoreBase64.replace("\\\\s+".toRegex(), "")
+            decoded.writeBytes(Base64.getDecoder().decode(cleanB64))
+            decoded
+        }
+        else -> null
+    }
+
+    val hasCompleteReleaseSigning =
+        resolvedReleaseKeystoreFile != null &&
+            resolvedReleaseKeystoreFile.isFile &&
+            resolvedReleaseKeystoreFile.length() > 0L &&
+            releaseStorePassword.isNotEmpty() &&
+            releaseKeyAlias.isNotEmpty() &&
+            releaseKeyPassword.isNotEmpty()
+
+    val isReleaseBuildRequested = gradle.startParameter.taskNames.any { task ->
+        task.contains("Release", ignoreCase = true)
+    }
+    if (isReleaseBuildRequested && !hasCompleteReleaseSigning) {
+        throw GradleException(
+            "Fixed release signing is required for Alkamel-Net distribution builds. " +
+                "Provide KEYSTORE_PATH (or KEYSTORE_BASE64), STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD " +
+                "via GitHub Secrets or environment variables. Ephemeral/random keystores are disabled."
+        )
+    }
+
+    signingConfigs {
+        create("release") {
+            if (hasCompleteReleaseSigning) {
+                storeFile = resolvedReleaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
+    buildTypes {'''
+        if "    buildTypes {" in text:
+            text = text.replace("    buildTypes {", signing_block, 1)
+        elif "buildTypes {" in text:
+            text = text.replace("buildTypes {", signing_block.lstrip("\n"), 1)
+
+    # 4. Bind buildTypes.release to the fixed release signingConfig
+    if 'signingConfigs.getByName("release")' not in text:
+        release_signing_snippet = (
+            '        release {\n'
+            '            if (hasCompleteReleaseSigning) {\n'
+            '                signingConfig = signingConfigs.getByName("release")\n'
+            '            }'
+        )
+        if "        release {" in text:
+            text = text.replace("        release {", release_signing_snippet, 1)
+        else:
+            text = re.sub(
+                r'(?m)^(\s*)release\s*\{',
+                r'\1release {\n\1    if (hasCompleteReleaseSigning) {\n\1        signingConfig = signingConfigs.getByName("release")\n\1    }',
+                text,
+                count=1,
+            )
+
+    # 5. Ensure Media3 ExoPlayer dependencies are present
     deps = (
         '    implementation("androidx.media3:media3-exoplayer:1.5.1")',
         '    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")',
     )
     missing = [d for d in deps if d.strip() not in text]
-    if not missing:
-        return
-    anchor = '    implementation("androidx.webkit:webkit:1.12.1")'
-    if anchor in text:
-        text = text.replace(anchor, anchor + "\n" + "\n".join(missing), 1)
-    elif "dependencies {" in text:
-        text = text.replace("dependencies {", "dependencies {\n" + "\n".join(missing), 1)
+    if missing:
+        anchor = '    implementation("androidx.webkit:webkit:1.12.1")'
+        if anchor in text:
+            text = text.replace(anchor, anchor + "\n" + "\n".join(missing), 1)
+        elif "dependencies {" in text:
+            text = text.replace("dependencies {", "dependencies {\n" + "\n".join(missing), 1)
+
     gradle_path.write_text(text, encoding="utf-8")
+
+    # 6. Keep BackgroundKeepAliveReceiver in target ProGuard rules for release builds
+    proguard_path = gradle_path.parent / "proguard-rules.pro"
+    if proguard_path.is_file():
+        pg = proguard_path.read_text(encoding="utf-8")
+        if "com.alkamel.network.BackgroundKeepAliveReceiver" not in pg:
+            pg = pg.rstrip() + (
+                "\n-keep,allowoptimization class com.alkamel.network.BackgroundKeepAliveReceiver {\n"
+                "    public <init>();\n"
+                "}\n"
+            )
+            proguard_path.write_text(pg, encoding="utf-8")
 
 
 def patch_home_rest_and_labels(home_path: pathlib.Path) -> None:
