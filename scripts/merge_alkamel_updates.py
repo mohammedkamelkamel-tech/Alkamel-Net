@@ -285,7 +285,7 @@ def patch_home_rest_and_labels(home_path: pathlib.Path) -> None:
         '<details class="faq-item"><summary>نفاد رصيد الكرت بسرعة</summary><p>استخدم قسم «معرفة التطبيقات الأكثر استهلاكاً» لتحديد التطبيقات التي تسحب البيانات، ثم أوقف التحديثات التلقائية من «تحديثات جوجل» واستخدم قسم «منع الإنترنت لبعض التطبيقات».</p></details>'
         '<details class="faq-item"><summary>تقطّع البث المباشر أو انخفاض الصوت</summary><p>جرّب التبديل بين قنوات «مشاهدة البث المباشر الرئيسي» الـ 14 داخل المشغل، واستخدم شريط تضخيم الصوت (حتى 300%) أو افتح البث عبر MX Player أو VLC.</p></details>'
         '<details class="faq-item"><summary>تعذر تنزيل الملفات من الاستراحة</summary><p>تأكد من توفر مساحة فارغة على الهاتف؛ تُحفظ الملفات مباشرة في مجلد Downloads. وخلال أوقات المباريات قد تتوقف التنزيلات مؤقتاً لضمان استقرار البث المباشر.</p></details>'
-        '<details class="faq-item"><summary>عدم وصول الإشعارات أو توقف التطبيق بالخلفية</summary><p>اسمح بإذن الإشعارات واضبط وضع البطارية لتطبيق «شبكة الكامل» على «غير مقيد (Unrestricted)» من إعدادات التطبيق في أندرويد.</p></details>'
+        '<details class="faq-item"><summary>عدم وصول الإشعارات أو توقف التطبيق بالخلفية</summary><p>اسمح بإذن الإشعارات لتشغيل خدمة العمل في الخلفية، ويمكنك اختيارياً ضبط وضع البطارية لتطبيق «شبكة الكامل» على «غير مقيد (Unrestricted)» من إعدادات التطبيق في أندرويد.</p><button type="button" class="btn secondary" style="margin-top:8px" onclick="openOptionalBatterySettings()">⚙️ ضبط البطارية على Unrestricted (اختياري)</button></details>'
         '</div>'
         '<a class="faq-wa-btn" href="https://wa.me/967772072056">💬 تواصل مع الدعم الفني عبر واتساب</a>'
         '</div></section>'
@@ -314,6 +314,37 @@ def patch_home_rest_and_labels(home_path: pathlib.Path) -> None:
     text = re.sub(
         r'(<section id="support4" class="page"><button class="back"[^>]*>.*?</button>)<h2 class="heading">.*?</h2>',
         r'\1<h2 class="heading">منع الإنترنت لبعض التطبيقات</h2>',
+        text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    # Upgrade Support Section 5 (support5) to «اختبار اتصالك بشبكة»
+    # Clicking support5 routes cleanly to the full #networkTest view via home-ui-enhancements
+    new_support5_card = (
+        '<button type="button" class="support-section-card" onclick="showPage(\'support5\')">'
+        '<span class="support-section-icon">📶</span><strong>اختبار اتصالك بشبكة</strong>'
+        '<small>قياس السرعة والإشارة والاستجابة</small></button>'
+    )
+    text = re.sub(
+        r'<button[^>]*onclick="showPage\(\'support5\'\)"[^>]*>.*?</button>',
+        new_support5_card,
+        text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    new_support5_section = (
+        '<section id="support5" class="page">'
+        '<button class="back" onclick="showPage(\'support\')">→ الدعم الفني</button>'
+        '<h2 class="heading">اختبار اتصالك بشبكة</h2>'
+        '<div class="panel support-subpage"><div class="support-placeholder-icon">📶</div>'
+        '<h3>اختبار اتصالك بشبكة</h3>'
+        '<p>قياس سرعة التنزيل وزمن الاستجابة وفحص إشارة الواي فاي ومقارنة سرعة الباقة.</p>'
+        '<button class="btn" onclick="showPage(\'support5\')">▶ فتح اختبار اتصالك بشبكة</button>'
+        '</div></section>'
+    )
+    text = re.sub(
+        r'<section id="support5" class="page">.*?</section>',
+        new_support5_section,
         text,
         count=1,
         flags=re.DOTALL,
@@ -1288,9 +1319,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         val prefs = getSharedPreferences("alkamel_app_setup", MODE_PRIVATE)
         if (prefs.getBoolean("first_run_setup_asked", false)) {
             if (prefs.getBoolean("background_enabled", false)) {
-                val notifOk = BackgroundActivationHelper.hasNotificationPermission(this)
-                val batteryOk = BackgroundActivationHelper.isBatteryUnrestricted(this)
-                if (notifOk && batteryOk) {
+                if (BackgroundActivationHelper.hasNotificationPermission(this)) {
                     ensureBackgroundService()
                 } else {
                     prefs.edit().putBoolean("background_enabled", false).putBoolean("background_verified", false).apply()
@@ -1301,7 +1330,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         activeSetupDialog?.dismiss()
         activeSetupDialog = AlertDialog.Builder(this)
             .setTitle("تفعيل عمل شبكة الكامل في الخلفية")
-            .setMessage("لتعمل خدمات شبكة الكامل والدردشة والإشعارات في الخلفية فعلياً دون توقف، يلزم السماح بالإشعارات ثم اختيار «Unrestricted» (غير مقيد) من إعدادات البطارية للتطبيق.")
+            .setMessage("فعّل خدمة العمل في الخلفية لتستمر خدمات شبكة الكامل والدردشة والإشعارات أثناء تصغير التطبيق.\\n\\n(اختياري: يمكنك أيضاً ضبط البطارية على «Unrestricted / غير مقيد» يدوياً لاحقاً عند الحاجة.)")
             .setCancelable(false)
             .setNegativeButton("لاحقاً") { _, _ ->
                 activeSetupDialog = null
@@ -1310,6 +1339,13 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                     .putBoolean("background_enabled", false)
                     .putBoolean("background_verified", false)
                     .apply()
+            }
+            .setNeutralButton("ضبط البطارية (اختياري)") { _, _ ->
+                activeSetupDialog = null
+                prefs.edit()
+                    .putBoolean("first_run_setup_asked", true)
+                    .apply()
+                openOptionalBatterySettings()
             }
             .setPositiveButton("تفعيل الآن") { _, _ ->
                 activeSetupDialog = null
@@ -1330,34 +1366,37 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             .show()
     }
 
-    private fun continueBackgroundActivationAfterNotification() {
+    private fun openOptionalBatterySettings() {
         if (isFinishing || isDestroyed) return
-        if (!BackgroundActivationHelper.isBatteryUnrestricted(this)) {
-            openedManualBatterySettings = true
-            awaitingBatterySettingsReturn = true
-            suppressNextBackgroundReset = true
+        openedManualBatterySettings = true
+        awaitingBatterySettingsReturn = true
+        suppressNextBackgroundReset = true
+        val opened = BackgroundActivationHelper.openBatterySettingsScreen(this)
+        if (!opened) {
+            awaitingBatterySettingsReturn = false
             Toast.makeText(
                 this,
-                "افتح «البطارية / Battery» واختر «Unrestricted» (غير مقيد)، ثم عُد للتطبيق لتأكيد التفعيل.",
+                "تعذر فتح إعدادات البطارية تلقائياً؛ يمكنك ضبط وضع البطارية على Unrestricted يدوياً من إعدادات الهاتف.",
                 Toast.LENGTH_LONG
             ).show()
-            val launched = BackgroundActivationHelper.requestUnrestrictedBatteryOrOpenSettings(this)
-            if (!launched) {
-                awaitingBatterySettingsReturn = false
-                awaitingBackgroundActivation = false
-                showBatteryUnrestrictedRequiredDialog(fromManualReturn = false)
-            }
-        } else {
-            ensureBackgroundService()
-            verifyBackgroundActivationStatus(fromBatteryReturn = false)
         }
+    }
+
+    private fun continueBackgroundActivationAfterNotification() {
+        if (isFinishing || isDestroyed) return
+        // Stay inside the app: start the foreground background service directly without redirecting to App info.
+        val started = ensureBackgroundService(showErrorToast = true)
+        if (!started) {
+            awaitingBackgroundActivation = false
+            return
+        }
+        verifyBackgroundActivationStatus(fromBatteryReturn = false)
     }
 
     private fun verifyBackgroundActivationStatus(fromBatteryReturn: Boolean, attempt: Int = 0) {
         if (isFinishing || isDestroyed) return
         if (attempt == 0 &&
             BackgroundActivationHelper.hasNotificationPermission(this) &&
-            BackgroundActivationHelper.isBatteryUnrestricted(this) &&
             !ChatKeepAliveService.isServiceRunning
         ) {
             ensureBackgroundService()
@@ -1365,73 +1404,67 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         mainHandler.postDelayed({
             if (isFinishing || isDestroyed) return@postDelayed
             val status = BackgroundActivationHelper.getRealStatus(this)
-            if (status.notificationGranted && status.batteryUnrestricted && !status.serviceRunning && attempt < 2) {
+            if (status.notificationGranted && !status.serviceRunning && attempt < 2) {
                 verifyBackgroundActivationStatus(fromBatteryReturn, attempt + 1)
                 return@postDelayed
             }
             BackgroundActivationHelper.persistRealStatus(this, status)
             awaitingBackgroundActivation = false
-            when {
-                status.isFullyActivated -> {
-                    openedManualBatterySettings = false
+            if (fromBatteryReturn) {
+                openedManualBatterySettings = false
+                if (status.batteryUnrestricted) {
+                    if (status.notificationGranted && !status.serviceRunning) {
+                        ensureBackgroundService()
+                    }
                     Toast.makeText(
                         this,
-                        "تم تفعيل خدمة العمل في الخلفية بنجاح (البطارية غير مقيدة).",
+                        "تم ضبط البطارية على الوضع غير المقيد (Unrestricted) بنجاح.",
                         Toast.LENGTH_LONG
                     ).show()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "تعمل الخدمة في الخلفية حالياً؛ ويمكنك ضبط البطارية على Unrestricted في أي وقت من «المشاكل والحلول».",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                return@postDelayed
+            }
+            when {
+                status.isServiceActivated -> {
+                    BackgroundActivationHelper.postBackgroundActivatedNotification(this)
+                    val msg = if (status.batteryUnrestricted) {
+                        "تم تفعيل خدمة العمل في الخلفية بنجاح ✓"
+                    } else {
+                        "تم تفعيل خدمة العمل في الخلفية بنجاح ✓ (يمكنك اختيارياً ضبط البطارية على Unrestricted لاحقاً)."
+                    }
+                    notifyBackgroundActivationUi(true, msg)
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
                 !status.notificationGranted -> {
-                    Toast.makeText(
-                        this,
-                        "لم يتم التفعيل: يلزم السماح بإذن الإشعارات أولاً لتشغيل خدمة الخلفية.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-                !status.batteryUnrestricted -> {
-                    showBatteryUnrestrictedRequiredDialog(fromManualReturn = fromBatteryReturn && openedManualBatterySettings)
+                    val msg = "لم يتم التفعيل: يلزم السماح بإذن الإشعارات أولاً لتشغيل خدمة الخلفية."
+                    notifyBackgroundActivationUi(false, msg)
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
                 else -> {
-                    Toast.makeText(
-                        this,
-                        "البطارية غير مقيدة لكن تعذر تأكيد تشغيل خدمة الخلفية حالياً؛ حاول مرة أخرى.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    val msg = "تعذر تأكيد تشغيل خدمة العمل في الخلفية حالياً؛ حاول مرة أخرى."
+                    notifyBackgroundActivationUi(false, msg)
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
             }
-        }, if (attempt == 0) 450L else 700L)
+        }, if (attempt == 0) 400L else 600L)
     }
 
-    private fun showBatteryUnrestrictedRequiredDialog(fromManualReturn: Boolean) {
-        if (isFinishing || isDestroyed) return
-        val msg = if (fromManualReturn) {
-            "ما زال وضع البطارية للتطبيق على «Optimized» (محسّن) ولم يتم اختيار «Unrestricted» بعد.\\n\\nافتح إعدادات البطارية للتطبيق واختر «Unrestricted» (غير مقيد) ثم عُد للتطبيق للتحقق تلقائياً."
-        } else {
-            "لم يكتمل تفعيل العمل في الخلفية لأن وضع البطارية ما زال «Optimized» (محسّن).\\n\\nاضغط «فتح إعدادات البطارية» ثم اختر «البطارية / Battery» ← «Unrestricted» (غير مقيد)، وعند العودة سيتم تأكيد التفعيل تلقائياً."
+    private fun notifyBackgroundActivationUi(active: Boolean, message: String) {
+        if (isFinishing || isDestroyed || !::web.isInitialized) return
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed && ::web.isInitialized) {
+                web.evaluateJavascript(
+                    "window.onBackgroundActivationState&&window.onBackgroundActivationState($active,${JSONObject.quote(message)});",
+                    null
+                )
+            }
         }
-        activeSetupDialog?.dismiss()
-        activeSetupDialog = AlertDialog.Builder(this)
-            .setTitle("مطلوب اختيار «Unrestricted» في البطارية")
-            .setMessage(msg)
-            .setCancelable(true)
-            .setNegativeButton("لاحقاً") { _, _ ->
-                activeSetupDialog = null
-                awaitingBatterySettingsReturn = false
-                awaitingBackgroundActivation = false
-                BackgroundActivationHelper.persistRealStatus(this, BackgroundActivationHelper.getRealStatus(this))
-                Toast.makeText(this, "لم يتم تفعيل العمل في الخلفية (وضع البطارية ما زال Optimized).", Toast.LENGTH_LONG).show()
-            }
-            .setPositiveButton("فتح إعدادات البطارية") { _, _ ->
-                activeSetupDialog = null
-                openedManualBatterySettings = true
-                awaitingBatterySettingsReturn = true
-                suppressNextBackgroundReset = true
-                val opened = BackgroundActivationHelper.openBatterySettingsScreen(this)
-                if (!opened) {
-                    awaitingBatterySettingsReturn = false
-                    Toast.makeText(this, "تعذر فتح إعدادات البطارية تلقائياً؛ افتح تفاصيل التطبيق واختر Unrestricted.", Toast.LENGTH_LONG).show()
-                }
-            }
-            .show()
     }'''
     if first_run_old in text:
         text = text.replace(first_run_old, first_run_new, 1)
@@ -1563,6 +1596,11 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         @JavascriptInterface
         fun sendSalafniSms() {
             handleSalafniSmsFromUi()
+        }
+
+        @JavascriptInterface
+        fun openBatterySettings() {
+            runOnUiThread { openOptionalBatterySettings() }
         }
 
         @JavascriptInterface
@@ -2344,7 +2382,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             val setupPrefs = getSharedPreferences(BackgroundActivationHelper.PREFS_NAME, MODE_PRIVATE)
             if (setupPrefs.getBoolean(BackgroundActivationHelper.KEY_BACKGROUND_ENABLED, false)) {
                 val real = BackgroundActivationHelper.getRealStatus(this)
-                if (!real.notificationGranted || !real.batteryUnrestricted) {
+                if (!real.notificationGranted) {
                     BackgroundActivationHelper.persistRealStatus(this, real)
                 } else if (!real.serviceRunning) {
                     ensureBackgroundService()

@@ -3,6 +3,10 @@ package com.alkamel.network
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,10 +17,9 @@ import android.provider.Settings
 import android.util.Log
 
 /**
- * Verifies real background execution readiness (notification permission,
- * Unrestricted battery mode via PowerManager.isIgnoringBatteryOptimizations,
- * and active ChatKeepAliveService) and opens the proper Android battery
- * settings screens so users can enable Unrestricted mode reliably.
+ * Manages real background service activation status (POST_NOTIFICATIONS permission,
+ * running ChatKeepAliveService foreground service, and optional battery optimization status)
+ * and provides an opt-in helper for users who choose to open Battery settings manually.
  */
 object BackgroundActivationHelper {
 
@@ -24,12 +27,19 @@ object BackgroundActivationHelper {
     const val KEY_FIRST_RUN_ASKED = "first_run_setup_asked"
     const val KEY_BACKGROUND_ENABLED = "background_enabled"
     const val KEY_BACKGROUND_VERIFIED = "background_verified"
+    const val KEY_BATTERY_UNRESTRICTED = "battery_unrestricted"
+
+    private const val EVENTS_CHANNEL_ID = "alkamel_events"
+    private const val ACTIVATION_NOTIFICATION_ID = 39128
 
     data class ActivationStatus(
         val notificationGranted: Boolean,
         val batteryUnrestricted: Boolean,
         val serviceRunning: Boolean
     ) {
+        val isServiceActivated: Boolean
+            get() = notificationGranted && serviceRunning
+
         val isFullyActivated: Boolean
             get() = notificationGranted && batteryUnrestricted && serviceRunning
     }
@@ -57,42 +67,75 @@ object BackgroundActivationHelper {
 
     fun persistRealStatus(context: Context, status: ActivationStatus) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val ready = status.notificationGranted && status.batteryUnrestricted
         prefs.edit()
-            .putBoolean(KEY_BACKGROUND_ENABLED, ready && status.serviceRunning)
-            .putBoolean(KEY_BACKGROUND_VERIFIED, status.isFullyActivated)
+            .putBoolean(KEY_BACKGROUND_ENABLED, status.isServiceActivated)
+            .putBoolean(KEY_BACKGROUND_VERIFIED, status.isServiceActivated)
+            .putBoolean(KEY_BATTERY_UNRESTRICTED, status.batteryUnrestricted)
             .apply()
     }
 
     /**
-     * Opens the app's Battery / App Details settings screen directly so the user can
-     * switch Battery mode from Optimized to Unrestricted, with fallbacks to the system
-     * battery optimization dialog/list.
+     * Posts a clear confirmation notification once the background foreground service is
+     * genuinely running and notification permission is granted.
      */
-    @SuppressLint("BatteryLife")
-    fun requestUnrestrictedBatteryOrOpenSettings(activity: Activity): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
-        if (isBatteryUnrestricted(activity)) return false
-        return openBatterySettingsScreen(activity)
+    fun postBackgroundActivatedNotification(context: Context) {
+        if (!hasNotificationPermission(context)) return
+        runCatching {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    EVENTS_CHANNEL_ID,
+                    "تنبيهات شبكة الكامل",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "إشعارات الدردشة والإعلانات وحالة العمل في الخلفية"
+                    enableVibration(true)
+                }
+                manager.createNotificationChannel(channel)
+            }
+            val openApp = PendingIntent.getActivity(
+                context,
+                ACTIVATION_NOTIFICATION_ID,
+                Intent(context, MainActivity::class.java).addFlags(
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                ),
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+            )
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(context, EVENTS_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
+            }
+            val notification = builder
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle("تم تفعيل عمل شبكة الكامل في الخلفية")
+                .setContentText("خدمات الشبكة والدردشة والإشعارات تعمل الآن في الخلفية بنجاح.")
+                .setAutoCancel(true)
+                .setContentIntent(openApp)
+                .build()
+            manager.notify(ACTIVATION_NOTIFICATION_ID, notification)
+        }.onFailure {
+            Log.w("AlkamelNet", "Unable to post background activation notification", it)
+        }
     }
 
     /**
-     * Opens the app's Battery / App Details screen (where Battery -> Unrestricted lives on
-     * Samsung One UI and Android 12+), with fallbacks to the direct unrestricted request
-     * and the system Battery Optimization list.
+     * Optional helper invoked ONLY when the user explicitly taps the optional battery
+     * settings button to adjust Unrestricted mode manually.
      */
     @SuppressLint("BatteryLife")
     fun openBatterySettingsScreen(activity: Activity): Boolean {
         val pkgUri = Uri.fromParts("package", activity.packageName, null)
         val candidates = buildList {
-            // 1. App Details screen for Alkamel Net (Battery -> Unrestricted)
-            add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri))
-            // 2. Direct system prompt ("Allow app to always run in background?")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 add(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                     data = Uri.parse("package:${activity.packageName}")
                 })
-                // 3. Standard system Battery Optimization settings list
+            }
+            add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
         }
