@@ -734,28 +734,32 @@ class MainActivity : Activity() {
     }
 
 
-    private fun ensureBackgroundService(showErrorToast: Boolean = false): Boolean {
-        val intent = Intent(this, ChatKeepAliveService::class.java).apply { action = ChatKeepAliveService.ACTION_START }
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
-            true
-        } catch (e: Exception) {
-            Log.e("AlkamelNet", "Unable to keep app alive in background", e)
-            if (showErrorToast) {
-                Toast.makeText(this, "تعذر بدء خدمة العمل في الخلفية. تحقق من إعدادات البطارية.", Toast.LENGTH_LONG).show()
-            }
-            false
+    private fun ensureBackgroundService(
+        showErrorToast: Boolean = false,
+        showActivationNotice: Boolean = false
+    ): Boolean {
+        val started = BackgroundActivationHelper.startKeepAliveService(
+            context = this,
+            showActivationNotification = showActivationNotice
+        )
+        if (!started && showErrorToast) {
+            Toast.makeText(
+                this,
+                "تعذر بدء خدمة العمل في الخلفية حالياً؛ حاول مرة أخرى.",
+                Toast.LENGTH_LONG
+            ).show()
         }
+        return started
     }
 
     private fun showFirstRunSetupIfNeeded() {
         val prefs = getSharedPreferences("alkamel_app_setup", MODE_PRIVATE)
         if (prefs.getBoolean("first_run_setup_asked", false)) {
-            if (prefs.getBoolean("background_enabled", false)) {
+            if (BackgroundActivationHelper.isForcedBackgroundEnabled(this)) {
                 if (BackgroundActivationHelper.hasNotificationPermission(this)) {
                     ensureBackgroundService()
                 } else {
-                    prefs.edit().putBoolean("background_enabled", false).putBoolean("background_verified", false).apply()
+                    BackgroundActivationHelper.markForcedBackgroundEnabled(this, false)
                 }
             }
             return
@@ -763,22 +767,11 @@ class MainActivity : Activity() {
         activeSetupDialog?.dismiss()
         activeSetupDialog = AlertDialog.Builder(this)
             .setTitle("تفعيل عمل شبكة الكامل في الخلفية")
-            .setMessage("فعّل خدمة العمل في الخلفية لتستمر خدمات شبكة الكامل والدردشة والإشعارات أثناء تصغير التطبيق.\n\n(اختياري: يمكنك أيضاً ضبط البطارية على «Unrestricted / غير مقيد» يدوياً لاحقاً عند الحاجة.)")
+            .setMessage("فعّل العمل المستمر في الخلفية لتبقى خدمات شبكة الكامل والدردشة والإشعارات نشطة باستمرار مع إعادة تشغيل تلقائية عند الحاجة.")
             .setCancelable(false)
             .setNegativeButton("لاحقاً") { _, _ ->
                 activeSetupDialog = null
-                prefs.edit()
-                    .putBoolean("first_run_setup_asked", true)
-                    .putBoolean("background_enabled", false)
-                    .putBoolean("background_verified", false)
-                    .apply()
-            }
-            .setNeutralButton("ضبط البطارية (اختياري)") { _, _ ->
-                activeSetupDialog = null
-                prefs.edit()
-                    .putBoolean("first_run_setup_asked", true)
-                    .apply()
-                openOptionalBatterySettings()
+                BackgroundActivationHelper.markForcedBackgroundEnabled(this, false)
             }
             .setPositiveButton("تفعيل الآن") { _, _ ->
                 activeSetupDialog = null
@@ -817,9 +810,11 @@ class MainActivity : Activity() {
 
     private fun continueBackgroundActivationAfterNotification() {
         if (isFinishing || isDestroyed) return
-        // Stay inside the app: start the foreground background service directly without redirecting to App info.
-        val started = ensureBackgroundService(showErrorToast = true)
+        // Start forced persistent foreground service immediately inside the app — never open Battery or App info.
+        BackgroundActivationHelper.markForcedBackgroundEnabled(this, true)
+        val started = ensureBackgroundService(showErrorToast = true, showActivationNotice = true)
         if (!started) {
+            BackgroundActivationHelper.markForcedBackgroundEnabled(this, false)
             awaitingBackgroundActivation = false
             return
         }
@@ -857,7 +852,7 @@ class MainActivity : Activity() {
                 } else {
                     Toast.makeText(
                         this,
-                        "تعمل الخدمة في الخلفية حالياً؛ ويمكنك ضبط البطارية على Unrestricted في أي وقت من «المشاكل والحلول».",
+                        "الخدمة تعمل في الخلفية حالياً بشكل مستمر.",
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -866,11 +861,7 @@ class MainActivity : Activity() {
             when {
                 status.isServiceActivated -> {
                     BackgroundActivationHelper.postBackgroundActivatedNotification(this)
-                    val msg = if (status.batteryUnrestricted) {
-                        "تم تفعيل خدمة العمل في الخلفية بنجاح ✓"
-                    } else {
-                        "تم تفعيل خدمة العمل في الخلفية بنجاح ✓ (يمكنك اختيارياً ضبط البطارية على Unrestricted لاحقاً)."
-                    }
+                    val msg = "تم تفعيل خدمة العمل الإجباري في الخلفية بنجاح ✓"
                     notifyBackgroundActivationUi(true, msg)
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
@@ -1781,7 +1772,9 @@ class MainActivity : Activity() {
                             commandWeb?.stopLoading()
                             web.stopLoading()
                             web.evaluateJavascript("(function(){document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();m.currentTime=0;}catch(e){}});})()", null)
-                            stopService(Intent(this, ChatKeepAliveService::class.java).setAction(ChatKeepAliveService.ACTION_STOP))
+                            if (!BackgroundActivationHelper.isForcedBackgroundEnabled(this)) {
+                                stopService(Intent(this, ChatKeepAliveService::class.java).setAction(ChatKeepAliveService.ACTION_STOP))
+                            }
                             showError("انقطع اتصالك بشبكة الكامل. تم إيقاف خدمات التطبيق؛ اتصل بشبكة الكامل للمتابعة.")
                         }
                     }
@@ -1808,7 +1801,9 @@ class MainActivity : Activity() {
                     onAllowed?.invoke()
                 } else if (!hasLoadedContent) {
                     networkAccessBlocked = true
-                    stopService(Intent(this, ChatKeepAliveService::class.java).setAction(ChatKeepAliveService.ACTION_STOP))
+                    if (!BackgroundActivationHelper.isForcedBackgroundEnabled(this)) {
+                        stopService(Intent(this, ChatKeepAliveService::class.java).setAction(ChatKeepAliveService.ACTION_STOP))
+                    }
                     showError("هذا التطبيق مخصص لمشتركي شبكة الكامل. اتصل بشبكة الكامل ثم أعد المحاولة.")
                 }
             }

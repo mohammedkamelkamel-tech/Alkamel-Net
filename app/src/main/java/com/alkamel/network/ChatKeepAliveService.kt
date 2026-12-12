@@ -5,28 +5,33 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
 import android.util.Log
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.os.Build
-import android.os.IBinder
 
 class ChatKeepAliveService : Service() {
     private val adsChecker = Executors.newSingleThreadScheduledExecutor()
     @Volatile private var adsCheckStarted = false
     @Volatile private var networkFailureCount = 0
+    @Volatile private var stoppedExplicitly = false
+
     companion object {
         const val ACTION_START = "com.alkamel.network.action.START_CHAT"
         const val ACTION_STOP = "com.alkamel.network.action.STOP_CHAT"
+        const val ACTION_RESTART = "com.alkamel.network.action.RESTART_BACKGROUND_SERVICE"
+        const val EXTRA_SHOW_ACTIVATION_NOTICE = "show_activation_notice"
         private const val CHANNEL_ID = "alkamel_chat_connection"
         private const val NOTIFICATION_ID = 39127
         private const val EVENTS_CHANNEL_ID = "alkamel_events"
         private const val ADS_NOTIFICATION_ID = 48120
+
         @Volatile
         var isServiceRunning: Boolean = false
     }
@@ -39,12 +44,16 @@ class ChatKeepAliveService : Service() {
                 "اتصال شبكة الكامل",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "إشعار دائم أثناء استمرار الدردشة وغرفة الصوت في الخلفية"
+                description = "إشعار دائم أثناء استمرار خدمات شبكة الكامل والدردشة في الخلفية"
                 setShowBadge(false)
             }
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-            val events = NotificationChannel(EVENTS_CHANNEL_ID, "تنبيهات شبكة الكامل", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "إشعارات الإعلانات والعروض الجديدة"
+            val events = NotificationChannel(
+                EVENTS_CHANNEL_ID,
+                "تنبيهات شبكة الكامل",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "إشعارات الإعلانات والعروض وتأكيد العمل في الخلفية"
                 enableVibration(true)
             }
             getSystemService(NotificationManager::class.java).createNotificationChannel(events)
@@ -52,7 +61,6 @@ class ChatKeepAliveService : Service() {
         startAdsUpdateMonitor()
         startPrivateNetworkMonitor()
     }
-
 
     private fun startPrivateNetworkMonitor() {
         adsChecker.scheduleWithFixedDelay({
@@ -85,9 +93,17 @@ class ChatKeepAliveService : Service() {
             } else {
                 networkFailureCount++
                 if (networkFailureCount >= 4) {
-                    Log.w("AlkamelNet-Service", "Private network lost; stopping background service")
-                    stopForegroundCompat()
-                    stopSelf()
+                    if (BackgroundActivationHelper.isForcedBackgroundEnabled(this)) {
+                        // Keep persistent background service alive during brief Wi-Fi/Doze interruptions.
+                        if (networkFailureCount == 4) {
+                            Log.i("AlkamelNet-Service", "Private network temporarily unavailable; keeping forced background service active")
+                        }
+                    } else {
+                        Log.w("AlkamelNet-Service", "Private network lost; stopping background service")
+                        stoppedExplicitly = true
+                        stopForegroundCompat()
+                        stopSelf()
+                    }
                 }
             }
         }, 15, 15, TimeUnit.SECONDS)
@@ -139,12 +155,17 @@ class ChatKeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            stoppedExplicitly = true
+            BackgroundActivationHelper.cancelServiceRestart(this)
             stopForegroundCompat()
             stopSelf()
             return START_NOT_STICKY
         }
+        stoppedExplicitly = false
+        BackgroundActivationHelper.cancelServiceRestart(this)
+
         val openApp = PendingIntent.getActivity(
-            this, 39127,
+            this, NOTIFICATION_ID,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
         )
@@ -155,7 +176,7 @@ class ChatKeepAliveService : Service() {
             Notification.Builder(this)
         }.setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle("شبكة الكامل تعمل في الخلفية")
-            .setContentText("خدمات الشبكة والدردشة متاحة أثناء استخدام تطبيقات أخرى")
+            .setContentText("العمل المستمر في الخلفية مفعّل لخدمات الشبكة والدردشة والإشعارات")
             .setCategory(Notification.CATEGORY_SERVICE)
             .setOngoing(true)
             .setContentIntent(openApp)
@@ -168,6 +189,9 @@ class ChatKeepAliveService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             isServiceRunning = true
+            if (intent?.getBooleanExtra(EXTRA_SHOW_ACTIVATION_NOTICE, false) == true) {
+                BackgroundActivationHelper.postBackgroundActivatedNotification(this)
+            }
         } catch (e: Exception) {
             Log.e("AlkamelNet-Service", "Unable to start foreground service", e)
             isServiceRunning = false
@@ -178,7 +202,10 @@ class ChatKeepAliveService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Preserve the foreground service when the app task is swiped away.
+        // Schedule automatic service restart if the OS terminates the task after swiping it away.
+        if (!stoppedExplicitly && BackgroundActivationHelper.isForcedBackgroundEnabled(this)) {
+            BackgroundActivationHelper.scheduleServiceRestart(applicationContext, 1500L)
+        }
         super.onTaskRemoved(rootIntent)
     }
 
@@ -194,6 +221,9 @@ class ChatKeepAliveService : Service() {
     override fun onDestroy() {
         isServiceRunning = false
         adsChecker.shutdownNow()
+        if (!stoppedExplicitly && BackgroundActivationHelper.isForcedBackgroundEnabled(this)) {
+            BackgroundActivationHelper.scheduleServiceRestart(applicationContext, 2000L)
+        }
         super.onDestroy()
     }
 
