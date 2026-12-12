@@ -10,11 +10,6 @@ on:
         description: 'Optional semantic versionName (e.g. 2.0.1); leave blank to keep source versionName'
         required: false
         type: string
-      generate_keystore_once:
-        description: 'TEMPORARY ONE-TIME STEP: generate a new fixed keystore, print the 4 secrets, and delete the file immediately'
-        required: false
-        default: false
-        type: boolean
   pull_request:
     branches: [main]
     paths:
@@ -30,80 +25,7 @@ on:
 permissions:
   contents: write
 jobs:
-  generate-keystore-once:
-    runs-on: ubuntu-latest
-    outputs:
-      should_build: ${{ steps.keygen.outputs.should_build }}
-    steps:
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Temporary one-time keystore generation and secret export
-        id: keygen
-        shell: bash
-        env:
-          EXISTING_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
-          FORCE_GENERATE: ${{ inputs.generate_keystore_once }}
-        run: |
-          set -euo pipefail
-          if [ "${FORCE_GENERATE:-false}" != "true" ] && [ -n "${EXISTING_KEYSTORE_BASE64:-}" ]; then
-            echo "Fixed KEYSTORE_BASE64 secret is already configured; skipping temporary keystore generation."
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          TMP_KS="$RUNNER_TEMP/alkamel-one-time-release.jks"
-          trap 'rm -f "$TMP_KS"' EXIT
-          rm -f "$TMP_KS"
-
-          KEY_ALIAS="alkamel-release"
-          GEN_PASS="$(python3 -c 'import secrets, string; alphabet = string.ascii_letters + string.digits; print("".join(secrets.choice(alphabet) for _ in range(28)))')"
-          STORE_PASSWORD="$GEN_PASS"
-          KEY_PASSWORD="$GEN_PASS"
-          export STORE_PASSWORD KEY_PASSWORD
-
-          keytool -genkeypair \
-            -keystore "$TMP_KS" \
-            -storetype PKCS12 \
-            -keyalg RSA \
-            -keysize 2048 \
-            -sigalg SHA256withRSA \
-            -validity 10000 \
-            -alias "$KEY_ALIAS" \
-            -storepass:env STORE_PASSWORD \
-            -keypass:env KEY_PASSWORD \
-            -dname "CN=Alkamel Net, OU=Mobile, O=Alkamel Network, L=Sanaa, C=YE"
-
-          test -s "$TMP_KS"
-          chmod 600 "$TMP_KS"
-
-          CERT_INFO="$(keytool -list -v -keystore "$TMP_KS" -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS")"
-          CERT_SHA256="$(printf '%s\n' "$CERT_INFO" | awk -F'SHA256: ' '/SHA256:/{gsub(/[:[:space:]]/,"",$2); print tolower($2); exit}')"
-
-          KEYSTORE_BASE64="$(python3 -c 'import base64, pathlib, sys; b64 = base64.b64encode(pathlib.Path(sys.argv[1]).read_bytes()).decode("ascii"); assert "\n" not in b64 and "\r" not in b64 and len(b64) > 100; print(b64, end="")' "$TMP_KS")"
-
-          rm -f "$TMP_KS"
-          test ! -e "$TMP_KS"
-
-          echo "============================================================"
-          echo "TEMPORARY ONE-TIME KEYSTORE GENERATED (VALIDITY: 10000 DAYS)"
-          echo "COPY THESE 4 SECRETS TO:"
-          echo "GitHub Repository -> Settings -> Secrets and variables -> Actions"
-          echo "============================================================"
-          echo "KEYSTORE_BASE64=${KEYSTORE_BASE64}"
-          echo "STORE_PASSWORD=${STORE_PASSWORD}"
-          echo "KEY_ALIAS=${KEY_ALIAS}"
-          echo "KEY_PASSWORD=${KEY_PASSWORD}"
-          echo "============================================================"
-          echo "CERT_SHA256=${CERT_SHA256}"
-          echo "Temporary keystore file deleted immediately from disk."
-          echo "IMPORTANT: After saving the 4 secrets, delete this workflow run log and remove this temporary step."
-          echo "============================================================"
-          echo "should_build=false" >> "$GITHUB_OUTPUT"
   build:
-    needs: generate-keystore-once
-    if: needs.generate-keystore-once.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
