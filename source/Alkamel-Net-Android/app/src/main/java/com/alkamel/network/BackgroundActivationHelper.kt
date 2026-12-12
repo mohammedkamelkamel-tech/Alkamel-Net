@@ -65,38 +65,34 @@ object BackgroundActivationHelper {
     }
 
     /**
-     * Requests Unrestricted battery mode directly via the system confirmation dialog
-     * when supported, and falls back to the app's Battery / Optimization settings screen.
-     * Returns true if a system dialog or settings screen was launched.
+     * Opens the app's Battery / App Details settings screen directly so the user can
+     * switch Battery mode from Optimized to Unrestricted, with fallbacks to the system
+     * battery optimization dialog/list.
      */
     @SuppressLint("BatteryLife")
     fun requestUnrestrictedBatteryOrOpenSettings(activity: Activity): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
         if (isBatteryUnrestricted(activity)) return false
-
-        // 1. Direct system prompt ("Allow app to always run in background?") -> switches Optimized -> Unrestricted in 1 tap
-        val directRequest = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-            data = Uri.parse("package:${activity.packageName}")
-        }
-        if (tryStartActivity(activity, directRequest)) {
-            return true
-        }
-
-        // 2. Fallback to manual battery optimization / app details settings screen
         return openBatterySettingsScreen(activity)
     }
 
     /**
-     * Opens the app's Battery / App Details screen (or the system Battery Optimization list)
-     * so the user can manually select "Unrestricted".
+     * Opens the app's Battery / App Details screen (where Battery -> Unrestricted lives on
+     * Samsung One UI and Android 12+), with fallbacks to the direct unrestricted request
+     * and the system Battery Optimization list.
      */
+    @SuppressLint("BatteryLife")
     fun openBatterySettingsScreen(activity: Activity): Boolean {
         val pkgUri = Uri.fromParts("package", activity.packageName, null)
         val candidates = buildList {
-            // App Details screen for Alkamel Net (on Samsung One UI & Android 12+, Battery -> Unrestricted is 1 tap inside)
+            // 1. App Details screen for Alkamel Net (Battery -> Unrestricted)
             add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri))
-            // Standard system Battery Optimization settings list
+            // 2. Direct system prompt ("Allow app to always run in background?")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                add(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:${activity.packageName}")
+                })
+                // 3. Standard system Battery Optimization settings list
                 add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
         }

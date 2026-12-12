@@ -1190,7 +1190,7 @@ body{
 .wrap{position:relative}
 button,a,[role="button"]{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .brand{cursor:pointer}
-.page{display:none!important;pointer-events:none!important}
+.page{display:none!important;pointer-events:none!important;contain:layout style}
 .page.active{display:block!important;pointer-events:auto!important;animation:none!important;transform:none!important;will-change:auto!important;opacity:1!important}
 
 /* Unified Dark Navy & Cyan Neon styling for secondary pages */
@@ -1288,34 +1288,121 @@ button,a,[role="button"]{touch-action:manipulation;-webkit-tap-highlight-color:t
   color:#ffffff;text-shadow:0 1px 4px rgba(0,0,0,.35);line-height:1.3;
 }
 #live .live-main-spacer{width:15px;height:15px}
-#live .live-sub-grid{
-  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;width:100%;
-}
-#live .live-sub-btn{
-  min-height:70px;padding:10px 6px;border-radius:16px;border:1.5px solid rgba(255,255,255,.22);
-  color:#ffffff;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
-  font-family:inherit;font-weight:900;text-align:center;
-  transition:transform .16s ease,filter .16s ease;
-}
-#live .live-sub-btn:active{transform:scale(.97);filter:brightness(1.06)}
-#live .live-sub-btn .live-sub-ico{font-size:18px;line-height:1}
-#live .live-sub-btn b{font-size:13.5px;font-weight:900;line-height:1.25;color:#ffffff}
-#live .live-sub-1{
-  background:linear-gradient(135deg,#0ea5e9,#0284c7);
-  box-shadow:0 0 18px rgba(14,165,233,.42),inset 0 1px 0 rgba(255,255,255,.24);
-}
-#live .live-sub-hd{
-  background:linear-gradient(135deg,#dc2626,#991b1b);
-  border-color:rgba(252,165,165,.45);
-  box-shadow:0 0 18px rgba(220,38,38,.45),inset 0 1px 0 rgba(255,255,255,.24);
-}
-#live .live-sub-2{
-  background:linear-gradient(135deg,#14b8a6,#0d9488);
-  box-shadow:0 0 18px rgba(20,184,166,.42),inset 0 1px 0 rgba(255,255,255,.24);
-}
 @media(max-width:380px){
   #live .live-main-label{font-size:15px}
-  #live .live-sub-btn b{font-size:12px}
+}
+/* ===== خدمة سلفني (القسم 6 داخل خدمات أخرى) ===== */
+#support6 .salafni-panel{
+  display:flex;flex-direction:column;gap:14px;padding:18px 16px;
+  border-radius:22px;
+  border:1.5px solid rgba(0,212,255,.32);
+  background:linear-gradient(160deg,rgba(10,30,58,.96),rgba(6,18,38,.98));
+  box-shadow:0 10px 28px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08);
+  text-align:right;
+}
+#support6 .salafni-hero{
+  display:flex;align-items:center;gap:12px;padding-bottom:12px;
+  border-bottom:1px solid rgba(0,212,255,.18);
+}
+#support6 .salafni-icon{
+  width:54px;height:54px;border-radius:16px;flex:0 0 54px;
+  display:flex;align-items:center;justify-content:center;font-size:28px;
+  background:linear-gradient(135deg,rgba(14,165,233,.28),rgba(20,184,166,.22));
+  border:1.5px solid rgba(56,189,248,.48);
+  box-shadow:0 0 18px rgba(14,165,233,.28);
+}
+#support6 .salafni-hero h3{margin:0;font-size:18px;font-weight:900;color:#ffffff}
+#support6 .salafni-hero p{margin:4px 0 0;font-size:12.5px;color:#93c5fd;line-height:1.45}
+#support6 .salafni-terms-title{
+  margin:0;font-size:14px;font-weight:900;color:#38bdf8;
+  display:flex;align-items:center;gap:6px;
+}
+#support6 .salafni-terms{
+  list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px;
+}
+#support6 .salafni-terms li{
+  display:flex;align-items:flex-start;gap:10px;
+  padding:11px 12px;border-radius:14px;
+  background:rgba(15,38,70,.72);
+  border:1px solid rgba(56,189,248,.22);
+  color:#e2f1ff;font-size:13.5px;line-height:1.6;
+}
+#support6 .salafni-term-num{
+  width:24px;height:24px;border-radius:999px;flex:0 0 24px;margin-top:2px;
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:12px;font-weight:900;color:#04192a;
+  background:linear-gradient(135deg,#38bdf8,#2dd4bf);
+}
+#support6 .salafni-term-warn{
+  background:rgba(120,53,15,.26);
+  border-color:rgba(251,191,36,.38);
+  color:#fef3c7;
+}
+#support6 .salafni-term-warn .salafni-term-num{
+  background:linear-gradient(135deg,#fbbf24,#f59e0b);
+}
+#support6 .salafni-btn{
+  width:100%;min-height:54px;padding:13px 16px;border-radius:16px;
+  border:1.5px solid rgba(125,211,252,.55);
+  background:linear-gradient(135deg,#0284c7,#0ea5e9 55%,#14b8a6);
+  box-shadow:0 0 22px rgba(14,165,233,.45),inset 0 1px 0 rgba(255,255,255,.28);
+  color:#ffffff;font-family:inherit;font-size:16px;font-weight:900;
+  cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;
+  transition:transform .16s ease,filter .16s ease;
+}
+#support6 .salafni-btn:active{transform:scale(.98);filter:brightness(1.06)}
+#support6 .salafni-btn:disabled{opacity:.65;cursor:not-allowed}
+#support6 .salafni-meta{
+  text-align:center;font-size:12px;color:#94a3b8;line-height:1.5;margin:-4px 0 0;
+}
+#support6 .salafni-notice.is-sent{border-color:rgba(74,222,128,.55);background:rgba(20,83,45,.38);color:#dcfce7}
+#support6 .salafni-notice.is-fallback{border-color:rgba(251,191,36,.5);background:rgba(120,53,15,.34);color:#fef3c7}
+#support6 .salafni-notice.is-error{border-color:rgba(248,113,113,.55);background:rgba(127,29,29,.36);color:#fee2e2}
+/* ===== المشاكل والحلول (القسم 2 داخل خدمات أخرى) ===== */
+#support2 .faq-panel{
+  display:flex;flex-direction:column;gap:12px;padding:16px 14px;
+  border-radius:22px;border:1.5px solid rgba(251,191,36,.32);
+  background:linear-gradient(160deg,rgba(12,30,56,.96),rgba(6,18,38,.98));
+  text-align:right;align-items:stretch;justify-content:flex-start;
+}
+#support2 .faq-hero{
+  display:flex;align-items:center;gap:12px;padding-bottom:10px;
+  border-bottom:1px solid rgba(56,189,248,.18);
+}
+#support2 .faq-icon{
+  width:50px;height:50px;border-radius:15px;flex:0 0 50px;
+  display:flex;align-items:center;justify-content:center;font-size:26px;
+  background:linear-gradient(135deg,rgba(245,158,11,.24),rgba(14,165,233,.20));
+  border:1.5px solid rgba(251,191,36,.42);
+}
+#support2 .faq-hero h3{margin:0;font-size:17px;font-weight:900;color:#fff}
+#support2 .faq-hero p{margin:3px 0 0;font-size:12px;color:#93c5fd;line-height:1.45}
+#support2 .faq-list{display:flex;flex-direction:column;gap:9px}
+#support2 .faq-item{
+  border-radius:14px;border:1px solid rgba(56,189,248,.24);
+  background:rgba(15,38,70,.72);overflow:hidden;
+}
+#support2 .faq-item[open]{border-color:rgba(0,212,255,.52);background:rgba(13,44,78,.86)}
+#support2 .faq-item summary{
+  list-style:none;cursor:pointer;padding:12px 13px;
+  font-size:13.5px;font-weight:800;color:#f0f9ff;line-height:1.5;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+}
+#support2 .faq-item summary::-webkit-details-marker{display:none}
+#support2 .faq-item summary::after{
+  content:"▾";font-size:15px;color:#38bdf8;flex-shrink:0;transition:transform .16s ease;
+}
+#support2 .faq-item[open] summary::after{transform:rotate(180deg)}
+#support2 .faq-item p{
+  margin:0;padding:0 13px 12px;font-size:12.5px;color:#cbd5e1;line-height:1.7;
+  border-top:1px solid rgba(56,189,248,.14);padding-top:9px;
+}
+#support2 .faq-wa-btn{
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  min-height:48px;padding:11px 16px;border-radius:14px;text-decoration:none;
+  background:linear-gradient(135deg,#16a34a,#0d9488);color:#fff;
+  font-size:14px;font-weight:800;border:1px solid rgba(134,239,172,.45);
+  box-shadow:0 6px 16px rgba(22,163,74,.32);margin-top:4px;
 }
 </style></head><body><main class="wrap">
 <header class="top"><button class="state" id="homeMenuButton" onclick="toggleHomeMenu()" aria-label="القائمة">القائمة</button><div class="brand" onclick="showPage('home')" role="button" tabindex="0" aria-label="العودة إلى الرئيسية"><img class="brand-logo-img" src="brand-icon.webp" alt="شعار شبكة الكامل"><div><h1>شبكة الكامل</h1><div class="sub">Alkamel Network</div></div></div><button class="home-notification-button" onclick="openAds()" aria-label="الإشعارات والتنبيهات">♧<i></i></button></header>
@@ -1346,7 +1433,7 @@ button,a,[role="button"]{touch-action:manipulation;-webkit-tap-highlight-color:t
     </div>
   </div>
   <div class="home-status-metrics">
-    <div class="home-metric"><span>سرعة الباقة</span><b id="homeCurrentSpeed" dir="ltr">—</b></div>
+    <div class="home-metric"><span>سرعة الباقة</span><b id="homeCurrentSpeed" dir="rtl">—</b></div>
     <div class="home-metric home-metric-time"><span>الوقت المتبقي</span><b id="homeTimeLeft">—</b></div>
     <div class="home-metric"><span>الرصيد المتبقي</span><b id="homeRemain">—</b></div>
   </div>
@@ -1421,7 +1508,7 @@ button,a,[role="button"]{touch-action:manipulation;-webkit-tap-highlight-color:t
     </button>
     <button type="button" class="comm-sub-card" onclick="openAppBlockingSection()">
       <span class="comm-sub-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="8.5"/><path d="M6.2 6.2 17.8 17.8" stroke-linecap="round"/></svg></span>
-      <b>حظر التطبيقات</b>
+      <b>منع الإنترنت لبعض التطبيقات</b>
       <small>التحكم باستهلاك الإنترنت</small>
     </button>
   </div>
@@ -1518,13 +1605,13 @@ button,a,[role="button"]{touch-action:manipulation;-webkit-tap-highlight-color:t
 <div class="contest-history" id="contestHistory" hidden></div>
 </div>
 </section>
-<section id="support" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">الدعم الفني</h2><div class="support-sections" aria-label="أقسام الدعم الفني"><button type="button" class="support-section-card" onclick="showPage('support1')"><span class="support-section-icon">📊</span><strong>معرفة التطبيقات الأكثر استهلاكاً</strong><small>قراءة الاستهلاك اليومي</small></button><button type="button" class="support-section-card" onclick="showPage('support2')"><span class="support-section-icon">🧰</span><strong>المشاكل والحلول</strong><small>قيد التخصيص لاحقاً</small></button><button type="button" class="support-section-card" onclick="showPage('support3')"><span class="support-section-icon">🛒</span><strong>خطوات شراء الكروت</strong><small>طرق الدفع والمحافظ المعتمدة</small></button><button type="button" class="support-section-card" onclick="showPage('support4')"><span class="support-section-icon">🏆</span><strong>مسابقة الشبكة</strong><small>الأسئلة وإرسال الإجابة عبر SMS</small></button><button type="button" class="support-section-card" onclick="showPage('support5')"><span class="support-section-icon">🛡️</span><strong>القسم 5</strong><small>قيد التخصيص لاحقاً</small></button><button type="button" class="support-section-card" onclick="showPage('support6')"><span class="support-section-icon">🌐</span><strong>القسم 6</strong><small>قيد التخصيص لاحقاً</small></button></div></section><section id="support1" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">معرفة التطبيقات الأكثر استهلاكاً</h2><div class="panel support-subpage app-usage-panel"><div class="app-usage-total"><span>إجمالي استهلاك التطبيقات اليوم</span><strong id="appUsageTotal">—</strong><small class="app-usage-disclaimer">هذا الاستهلاك تقريبي إلى حدّ كبير، والهدف منه معرفة التطبيقات التي تستهلك الإنترنت.</small></div><button class="btn" onclick="loadAppNetworkUsage()">تحديث الاستهلاك</button><button class="btn secondary" id="usagePermissionButton" onclick="openAppUsagePermission()" hidden>منح الصلاحية</button><div class="notice" id="appUsageNotice" role="status">اضغط تحديث لقراءة الاستهلاك الفعلي.</div><div id="appUsageList" class="app-usage-list">لم يتم تحميل البيانات بعد.</div></div></section><section id="support2" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">المشاكل والحلول</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🧰</div><h3>المشاكل والحلول</h3><p>هذا القسم جاهز لإضافة وتخصيص الخدمات لاحقاً.</p></div></section><section id="support3" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">خطوات شراء الكروت</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🛒</div><h3>خطوات شراء الكروت</h3><p>اضغط لفتح صفحة خطوات شراء الكروت كاملة داخل التطبيق.</p><button class="btn" onclick="openCardPurchase()">فتح خطوات شراء الكروت</button></div></section><section id="support4" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">مسابقة الشبكة</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🏆</div><h3>مسابقة الشبكة</h3><p>شارك في مسابقة شبكة الكامل المباشرة وأرسل إجابتك بالأرقام عبر SMS.</p><button class="btn" onclick="openContestPage()">فتح مسابقة الشبكة</button></div></section><section id="support5" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">القسم 5</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🛡️</div><h3>القسم 5</h3><p>هذا القسم جاهز لإضافة وتخصيص الخدمات لاحقاً.</p></div></section><section id="support6" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">القسم 6</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🌐</span><h3>القسم 6</h3><p>هذا القسم جاهز لإضافة وتخصيص الخدمات لاحقاً.</p></div></section><section id="ads" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">الإعلانات والعروض</h2><div class="panel ads-panel"><div class="ads-slider" id="adsSlider"><div class="ads-loading" id="adsLoading">جارٍ تحميل الإعلانات من الشبكة…</div><img id="adsImage" class="ads-image" alt="إعلان من شبكة الكامل" draggable="false" hidden><button class="ads-arrow prev" id="adsPrev" type="button" aria-label="الصورة السابقة" hidden>‹</button><button class="ads-arrow next" id="adsNext" type="button" aria-label="الصورة التالية" hidden>›</button></div><div class="ads-footer"><span id="adsCounter">—</span><div id="adsDots" class="ads-dots" aria-label="اختيار الإعلان"></div></div><div class="notice" id="adsNotice" role="status" aria-live="polite"></div></div></section>
+<section id="support" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">الدعم الفني</h2><div class="support-sections" aria-label="أقسام الدعم الفني"><button type="button" class="support-section-card" onclick="showPage('support1')"><span class="support-section-icon">📊</span><strong>معرفة التطبيقات الأكثر استهلاكاً</strong><small>قراءة الاستهلاك اليومي</small></button><button type="button" class="support-section-card" onclick="showPage('support2')"><span class="support-section-icon">🧰</span><strong>المشاكل والحلول</strong><small>حلول سريعة لمشاكل الاتصال</small></button><button type="button" class="support-section-card" onclick="showPage('support3')"><span class="support-section-icon">🛒</span><strong>خطوات شراء الكروت</strong><small>طرق الدفع والمحافظ المعتمدة</small></button><button type="button" class="support-section-card" onclick="showPage('support4')"><span class="support-section-icon">🚫</span><strong>منع الإنترنت لبعض التطبيقات</strong><small>التحكم بالإنترنت لكل تطبيق</small></button><button type="button" class="support-section-card" onclick="showPage('support5')"><span class="support-section-icon">🛡️</span><strong>القسم 5</strong><small>قيد التخصيص لاحقاً</small></button><button type="button" class="support-section-card" onclick="showPage('support6')"><span class="support-section-icon">💳</span><strong>خدمة سلفني</strong><small>سلفة كرت أبو 100 ريال عبر SMS</small></button></div></section><section id="support1" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">معرفة التطبيقات الأكثر استهلاكاً</h2><div class="panel support-subpage app-usage-panel"><div class="app-usage-total"><span>إجمالي استهلاك التطبيقات اليوم</span><strong id="appUsageTotal">—</strong><small class="app-usage-disclaimer">هذا الاستهلاك تقريبي إلى حدّ كبير، والهدف منه معرفة التطبيقات التي تستهلك الإنترنت.</small></div><button class="btn" onclick="loadAppNetworkUsage()">تحديث الاستهلاك</button><button class="btn secondary" id="usagePermissionButton" onclick="openAppUsagePermission()" hidden>منح الصلاحية</button><div class="notice" id="appUsageNotice" role="status">اضغط تحديث لقراءة الاستهلاك الفعلي.</div><div id="appUsageList" class="app-usage-list">لم يتم تحميل البيانات بعد.</div></div></section><section id="support2" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">المشاكل والحلول</h2><div class="panel faq-panel"><div class="faq-hero"><div class="faq-icon" aria-hidden="true">🧰</div><div><h3>المشاكل والحلول</h3><p>إجابات وحلول فورية لأكثر مشاكل الاتصال والخدمات شيوعاً في شبكة الكامل</p></div></div><div class="faq-list"><details class="faq-item" open><summary>عدم فتح صفحة تسجيل الدخول أو توقف الإنترنت</summary><p>تأكد من إيقاف بيانات الهاتف (الشريحة) والاتصال بشبكة الواي فاي الخاصة بشبكة الكامل فقط، ثم افتح «بيانات المشترك» واضغط «تحديث البيانات» للتأكد من نشاط الكرت والرصيد.</p></details><details class="faq-item"><summary>بطء التصفح أو تقطّع الاتصال</summary><p>انتقل إلى أقرب نقطة بث لشبكة 5G المفضلة عند توفر التغطية، وراجع قسم «سرعة الكرت الحالية» لاختيار السرعة المناسبة لاستخدامك، كما يمكنك قياس جودة الإشارة من «اختبار اتصالك بالشبكة» في الواجهة الرئيسية.</p></details><details class="faq-item"><summary>نفاد رصيد الكرت بسرعة</summary><p>استخدم قسم «معرفة التطبيقات الأكثر استهلاكاً» لتحديد التطبيقات التي تسحب البيانات، ثم أوقف التحديثات التلقائية من «تحديثات جوجل» واستخدم قسم «منع الإنترنت لبعض التطبيقات».</p></details><details class="faq-item"><summary>تقطّع البث المباشر أو انخفاض الصوت</summary><p>جرّب التبديل بين قنوات «مشاهدة البث المباشر الرئيسي» الـ 14 داخل المشغل، واستخدم شريط تضخيم الصوت (حتى 300%) أو افتح البث عبر MX Player أو VLC.</p></details><details class="faq-item"><summary>تعذر تنزيل الملفات من الاستراحة</summary><p>تأكد من توفر مساحة فارغة على الهاتف؛ تُحفظ الملفات مباشرة في مجلد Downloads. وخلال أوقات المباريات قد تتوقف التنزيلات مؤقتاً لضمان استقرار البث المباشر.</p></details><details class="faq-item"><summary>عدم وصول الإشعارات أو توقف التطبيق بالخلفية</summary><p>اسمح بإذن الإشعارات واضبط وضع البطارية لتطبيق «شبكة الكامل» على «غير مقيد (Unrestricted)» من إعدادات التطبيق في أندرويد.</p></details></div><a class="faq-wa-btn" href="https://wa.me/967772072056">💬 تواصل مع الدعم الفني عبر واتساب</a></div></section><section id="support3" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">خطوات شراء الكروت</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🛒</div><h3>خطوات شراء الكروت</h3><p>اضغط لفتح صفحة خطوات شراء الكروت كاملة داخل التطبيق.</p><button class="btn" onclick="openCardPurchase()">فتح خطوات شراء الكروت</button></div></section><section id="support4" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">منع الإنترنت لبعض التطبيقات</h2><div class="panel support-subpage app-usage-panel"><div class="support-placeholder-icon">🚫</div><h3>منع الإنترنت لبعض التطبيقات</h3><p>تحكم بمنع أو السماح بالإنترنت للتطبيقات المثبتة على جهازك لتقليل الاستهلاك.</p><button class="btn" onclick="showPage('support1')">عرض التطبيقات الأكثر استهلاكاً</button></div></section><section id="support5" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">القسم 5</h2><div class="panel support-subpage"><div class="support-placeholder-icon">🛡️</div><h3>القسم 5</h3><p>هذا القسم جاهز لإضافة وتخصيص الخدمات لاحقاً.</p></div></section><section id="support6" class="page"><button class="back" onclick="showPage('support')">→ الدعم الفني</button><h2 class="heading">خدمة سلفني</h2><div class="panel salafni-panel"><div class="salafni-hero"><div class="salafni-icon" aria-hidden="true">💳</div><div><h3>خدمة سلفني</h3><p>سلفة فورية لكرت فئة «أبو 100 ريال» لمشتركي شبكة الكامل</p></div></div><h4 class="salafni-terms-title">📋 شروط السلفة المعتمدة</h4><ul class="salafni-terms"><li><span class="salafni-term-num">1</span><span>تتيح لك خدمة سلفني الحصول على كرت فئة «أبو 100 ريال» كسلفة إلى حين أول إيداع لك.</span></li><li><span class="salafni-term-num">2</span><span>عند أول إيداع، يتم خصم قيمة السلفة وإشعارك برسالة نصية.</span></li><li class="salafni-term-warn"><span class="salafni-term-num">!</span><span>شروط الاستخدام: لا تستطيع استخدام الخدمة إلا بعد أول 10 عمليات شراء من بوت الشبكة.</span></li></ul><button type="button" class="salafni-btn" id="salafniRequestBtn" onclick="requestSalafniSms()">📩 اضغط هنا لطلب السلفة</button><p class="salafni-meta">سيتم إرسال رسالة نصية «سلفني» إلى الرقم 712180074 عبر الشريحة الافتراضية</p><div class="notice salafni-notice" id="salafniNotice" role="status" aria-live="polite">اضغط على الزر أعلاه لإرسال طلب السلفة مباشرة عبر رسالة SMS.</div></div></section><section id="ads" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">الإعلانات والعروض</h2><div class="panel ads-panel"><div class="ads-slider" id="adsSlider"><div class="ads-loading" id="adsLoading">جارٍ تحميل الإعلانات من الشبكة…</div><img id="adsImage" class="ads-image" alt="إعلان من شبكة الكامل" draggable="false" hidden><button class="ads-arrow prev" id="adsPrev" type="button" aria-label="الصورة السابقة" hidden>‹</button><button class="ads-arrow next" id="adsNext" type="button" aria-label="الصورة التالية" hidden>›</button></div><div class="ads-footer"><span id="adsCounter">—</span><div id="adsDots" class="ads-dots" aria-label="اختيار الإعلان"></div></div><div class="notice" id="adsNotice" role="status" aria-live="polite"></div></div></section>
 <section id="query" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">بيانات المشترك</h2><div class="panel"><div class="row"><span class="key">رقم الكرت</span><b class="val" id="username">—</b></div><div class="row"><span class="key">حالة الاتصال</span><b class="val" id="status">—</b></div><div class="row"><span class="key">سرعة الكرت</span><b class="val" id="spes">—</b></div><div class="row"><span class="key">الوقت المتبقي</span><b class="val" id="timeleft">—</b></div><div class="row"><span class="key">مدة الاتصال</span><b class="val" id="uptime">—</b></div><div class="row"><span class="key">الرصيد المتبقي</span><b class="val" id="remain">—</b></div><div class="kvgrid"><div class="kv"><small>حجم التحميل</small><b id="download">—</b></div><div class="kv"><small>حجم الرفع</small><b id="upload">—</b></div></div><button class="btn" onclick="refreshStatus()">↻ تحديث البيانات</button><button class="btn secondary" style="margin-top:12px" onclick="logout()"><span>↪ تسجيل الخروج</span></button><div class="notice query-refresh-notice" id="queryNotice" role="status" aria-live="polite">سيتم عرض حالة آخر تحديث هنا.</div></div></section>
 <section id="speed" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">سرعة الكرت الحالية</h2><div class="panel"><div class="key">السرعة الحالية</div><div class="val" id="currentSpeed">يتم جلبها من بيانات الحساب…</div><div class="key" style="margin-top:18px">اختر السرعة المطلوبة</div><div id="speedOptions"></div><div class="notice" id="speedNotice">اختر السرعة وسيتم تطبيقها مباشرة.</div></div></section>
 <section id="networkTest" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">اختبار اتصالك بشبكة</h2><div class="panel"><div class="key">سرعة الباقة المحددة في حسابك</div><div class="val" id="networkPlanSpeed">سيتم جلبها من بيانات الحساب</div><button class="btn" id="networkTestButton" onclick="startNetworkTest()">▶ بدء اختبار الاتصال</button><div class="notice" id="networkTestNotice" role="status" aria-live="polite">سيتم قياس سرعة التنزيل وزمن الاستجابة وفحص إشارة الواي فاي.</div></div><div class="panel"><h3 style="margin:0 0 12px">نتائج الاتصال</h3><div class="kvgrid"><div class="kv"><small>حالة اتصال الواي فاي</small><b id="networkLink">—</b></div><div class="kv"><small>شبكة الواي فاي الحالية</small><b id="networkSsid">—</b></div><div class="kv"><small>قوة الإشارة</small><b id="networkSignal">—</b></div><div class="kv"><small>زمن الاستجابة إلى Google</small><b id="networkPing">—</b></div><div class="kv"><small>سرعة التنزيل الفعلية</small><b id="networkDownload">—</b></div></div><div class="row"><span class="key">مقارنة سرعة الباقة</span><b class="val" id="networkPlanResult">لم يبدأ الاختبار</b></div></div><div class="panel"><h3 style="margin:0 0 10px">الشبكة المفضلة</h3><div class="network-preferred"><b id="networkPreferred5">!👑 #::A::5G الكامل( غير معروف )</b><small>الشبكة المفضلة دائماً حسب إعداد الشبكة</small></div><div class="network-standard"><b id="networkPreferred2">!🌍2Gالكامل نت( غير معروف )</b><small>شبكة المقارنة</small></div><div class="notice">التوصية ثابتة بتفضيل شبكة التاج، أما السرعة وزمن الاستجابة وقوة الإشارة أعلاه فهي قياسات فعلية وقد تختلف حسب التغطية والازدحام.</div></div><div class="panel"><h3 style="margin:0 0 10px">الشبكات اللاسلكية القريبة</h3><p class="key">افحص الشبكات المحيطة وقارن قوة الإشارة والتردد ونوع الحماية.</p><button class="btn" id="wifiScanButton" onclick="scanNearbyWifi()">📡 فحص الشبكات القريبة</button><div class="notice" id="wifiScanNotice">قد يطلب Android إذن الموقع لعرض أسماء الشبكات القريبة. لن يتم الاتصال بأي شبكة تلقائياً.</div><div id="wifiNetworkList" class="wifi-network-list"></div></div></section>
 <section id="google" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">تحديثات جوجل</h2><div class="panel"><div class="key">الحالة الحالية وفق ملفات الموقع</div><div class="val" id="googleStatus">غير محددة من بيانات حالة المشترك</div><div class="actions"><button id="googleEnable" class="btn secondary" onclick="googleAction('enabled')"><span class="google-choice"><i class="status-dot status-dot-on" aria-hidden="true"></i><span>مفعل</span></span></button><button id="googleDisable" class="btn secondary" onclick="googleAction('disabled')"><span class="google-choice"><i class="status-dot status-dot-off" aria-hidden="true"></i><span>غير مفعل</span></span></button></div><div class="notice" id="googleNotice">تُقرأ الحالة من قيمة spes التي يعيدها الموقع. تغيير الإعداد يستخدم إجراء الموقع الأصلي.</div></div></section>
-<section id="live" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">البث المباشر</h2><div class="panel live-panel-shell"><p class="key">اختر البث المطلوب</p><button type="button" class="live-main-hero-btn" id="mainLiveHeroBtn" onclick="openMainLive()"><span class="live-main-dot" aria-hidden="true"></span><span class="live-main-label">مشاهدة البث المباشر الرئيسي</span><span class="live-main-spacer" aria-hidden="true"></span></button><div class="live-sub-grid" aria-label="قنوات البث الفرعية"><button type="button" class="live-sub-btn live-sub-1" onclick="goService('live1')"><span class="live-sub-ico" aria-hidden="true">📺</span><b>بث 1</b></button><button type="button" class="live-sub-btn live-sub-hd" onclick="openHd()"><span class="live-sub-ico" aria-hidden="true">🖥️</span><b>بث مباشر HD</b></button><button type="button" class="live-sub-btn live-sub-2" onclick="goService('live2')"><span class="live-sub-ico" aria-hidden="true">📺</span><b>بث 2</b></button></div><div class="notice" id="liveNotice"></div></div><div class="panel service-notes"><h3>ملاحظات مهمة للبث المباشر</h3><ol><li>يجمع زر «مشاهدة البث المباشر الرئيسي» جميع القنوات الـ 14 (قناة HD والقنوات 1 إلى 13) في مشغل واحد سريع داخل التطبيق مع تضخيم الصوت وخيار FHD.</li><li>إذا لم تجد المباراة التي تريدها، تنقّل بين القنوات حتى تجد المباراة؛ فكلٌّ من البث المباشر 1 والبث المباشر 2 يحتوي على أكثر من قناة.</li><li>إذا ضعف البث أو بدأ بالتقطّع في البث المباشر 1 أو 2، انتقل إلى بث HD.</li><li>يحتوي البث المباشر 1 على 7 قنوات.</li><li>يحتوي البث المباشر 2 على 7 قنوات.</li><li>يحتوي بث HD على قناة واحدة.</li><li>إذا لم يكن مقاس الفيديو مناسباً لشاشة جوالك، افتح البث باستخدام أحد المشغلات الموجودة لديك، ويُفضّل <bdi dir="ltr">MX Player</bdi> أو <bdi dir="ltr">VLC</bdi>.</li><li>إذا كان صوت القناة منخفضاً، استخدم شريط تضخيم الصوت داخل المشغل (حتى 300%) أو جرّب <bdi dir="ltr">MX Player</bdi> أو <bdi dir="ltr">VLC</bdi>.</li></ol></div></section><section id="rest" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">الاستراحة</h2><div class="panel"><p class="key">اختر الاستراحة</p><button class="btn" onclick="go('http://30.30.30.30:8096/web/index.html#!/home')">☕ الاستراحة الأولى</button><button class="btn secondary" onclick="go('http://30.10.10.10/')">☕ الاستراحة الثانية</button><button class="btn secondary" onclick="go('http://30.10.10.10/')">☕ الاستراحة الثالثة</button></div><div class="panel service-notes"><h3>ملاحظات مهمة للاستراحة</h3><ol><li>تتميّز الاستراحة بسرعة المشاهدة والتنزيل.</li><li>المشاهدة والتنزيل من الاستراحة مجانيان بالكامل، ولا يُخصم أي شيء من رصيد الإنترنت في الكرت بنسبة 100%.</li><li>يتم حفظ جميع الملفات التي تنزّلها من الاستراحة الأولى أو الثانية أو الثالثة مباشرة داخل مجلد <bdi dir="ltr">Downloads</bdi> على جهازك مع إشعار بحالة التنزيل وإمكانية فتح الملف فور اكتماله.</li><li>إذا لاحظت بطئاً في التنزيل خلال بعض أوقات الليل، فقد يكون السبب وجود أكثر من مستخدم متصل بالاستراحة ويقوم بالتنزيل في الوقت نفسه.</li><li>في أغلب أوقات المباريات أثناء البث المباشر، يتم إيقاف التنزيلات في الاستراحة مؤقتاً حتى انتهاء المباراة.</li></ol></div></section>
-<section id="hd" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">بث HD</h2><div class="panel"><p class="key">مشغل البث عالي الدقة</p><button class="btn" onclick="openHd()">تشغيل بث HD</button></div></section>
+<section id="live" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">البث المباشر</h2><div class="panel live-panel-shell"><p class="key">البث المباشر الرئيسي (14 قناة)</p><button type="button" class="live-main-hero-btn" id="mainLiveHeroBtn" onclick="openMainLive()"><span class="live-main-dot" aria-hidden="true"></span><span class="live-main-label">مشاهدة البث المباشر الرئيسي</span><span class="live-main-spacer" aria-hidden="true"></span></button><div class="notice" id="liveNotice"></div></div><div class="panel service-notes"><h3>ملاحظات مهمة للبث المباشر</h3><ol><li>يجمع زر «مشاهدة البث المباشر الرئيسي» جميع القنوات الـ 14 (قناة HD والقنوات 1 إلى 13) في مشغل واحد سريع داخل التطبيق مع تضخيم الصوت حتى 300% والتبديل الفوري بين القنوات.</li><li>إذا لم تجد المباراة التي تريدها أو لاحظت تقطّعاً في إحدى القنوات، بدّل مباشرة بين القنوات الـ 14 من نفس المشغل.</li><li>إذا لم يكن مقاس الفيديو مناسباً لشاشة جوالك، استخدم زر التكبير الأفقي أو زر «ملائمة»، أو افتح البث عبر <bdi dir="ltr">MX Player</bdi> أو <bdi dir="ltr">VLC</bdi>.</li><li>إذا كان صوت القناة منخفضاً، استخدم شريط تضخيم الصوت داخل المشغل (حتى 300%) أو جرّب <bdi dir="ltr">MX Player</bdi> أو <bdi dir="ltr">VLC</bdi>.</li></ol></div></section><section id="rest" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">الاستراحة</h2><div class="panel"><p class="key">اختر الاستراحة</p><button class="btn" onclick="go('http://30.30.30.30:8096/web/index.html#!/home')">☕ الاستراحة الأولى</button><button class="btn secondary" onclick="go('http://30.10.10.10/')">☕ الاستراحة الثانية</button><button class="btn secondary" onclick="go('http://30.10.10.10/')">☕ الاستراحة الثالثة</button></div><div class="panel service-notes"><h3>ملاحظات مهمة للاستراحة</h3><ol><li>تتميّز الاستراحة بسرعة المشاهدة والتنزيل.</li><li>المشاهدة والتنزيل من الاستراحة مجانيان بالكامل، ولا يُخصم أي شيء من رصيد الإنترنت في الكرت بنسبة 100%.</li><li>يتم حفظ جميع الملفات التي تنزّلها من الاستراحة الأولى أو الثانية أو الثالثة مباشرة داخل مجلد <bdi dir="ltr">Downloads</bdi> على جهازك مع إشعار بحالة التنزيل وإمكانية فتح الملف فور اكتماله.</li><li>إذا لاحظت بطئاً في التنزيل خلال بعض أوقات الليل، فقد يكون السبب وجود أكثر من مستخدم متصل بالاستراحة ويقوم بالتنزيل في الوقت نفسه.</li><li>في أغلب أوقات المباريات أثناء البث المباشر، يتم إيقاف التنزيلات في الاستراحة مؤقتاً حتى انتهاء المباراة.</li></ol></div></section>
+<section id="hd" class="page"><button class="back" onclick="showPage('home')">→ الرئيسية</button><h2 class="heading">البث المباشر الرئيسي</h2><div class="panel"><p class="key">مشغل البث المباشر الرئيسي</p><button class="btn" onclick="openMainLive()">مشاهدة البث المباشر الرئيسي</button></div></section>
 <section id="chat" class="page"><h2 class="heading">الانضمام إلى الدردشة</h2><div class="panel chat-lobby"><div class="lobby-hero"><div class="lobby-icon">✉</div><div class="lobby-title">الدردشة الجماعية</div><div class="lobby-caption">تواصل مع المشتركين المتصلين بالشبكة المحلية في غرفة واحدة</div></div><div class="chat-profile"><label class="key" for="chatNickname">الاسم الذي سيظهر للمشتركين</label><input id="chatNickname" class="select" maxlength="24" placeholder="اكتب اسمك"><button id="joinChatButton" class="btn" onclick="joinChat()">دخول الدردشة</button><div id="chatLobbyNotice" class="notice" role="status" aria-live="polite"></div></div><div class="member-stage"><div class="member-stage-head"><span>الأعضاء المتصلون حالياً</span><b id="chatPeers">0 متصل</b></div><div id="memberGrid" class="member-grid"><div class="chat-empty" style="grid-column:1/-1;padding:12px">ستظهر بيانات الأعضاء بعد دخول الغرفة</div></div><div id="chatUsers" class="chat-users" style="display:none">لا يوجد مستخدمون بعد</div></div><div class="lobby-note">بعد إدخال اسمك ستنتقل مباشرة إلى المحادثة الجماعية.</div></div></section>
 <section id="chatRoom" class="page"><div class="chat-room-shell"><div class="chat-room-top"><button class="room-back" onclick="leaveChatPage()">‹ رجوع</button><div class="room-heading"><span class="room-live"><i></i> غرفة عامة</span><small id="chatRoomPeers" class="room-member-count">الأعضاء المتصلون حالياً · 0 متصل</small></div></div><div id="chatMessages" class="chat-stream" aria-live="polite"><div class="chat-empty" id="chatEmpty">لا توجد رسائل بعد<br>ابدأ المحادثة مع أعضاء الشبكة</div></div><div class="chat-bottom-dock"><input id="chatInput" class="select" maxlength="1000" placeholder="اكتب رسالتك النصية..." onkeydown="if(event.key==='Enter'){event.preventDefault();sendChat()}"><button class="dock-btn send" onclick="sendChat()" title="إرسال الرسالة" aria-label="إرسال الرسالة"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 11 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m22 2-7 20-4-9-9-4 20-7Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button class="dock-btn voice" id="voiceDockButton" onclick="joinVoiceRoom()" title="دخول غرفة الصوت" aria-label="دخول غرفة الصوت"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14v-3a9 9 0 0 1 18 0v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><rect x="2" y="12" width="5" height="8" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><rect x="17" y="12" width="5" height="8" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19 20a3 3 0 0 1-3 2h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><button class="dock-btn mic" id="voiceMuteButton" onclick="toggleVoiceMute()" title="كتم أو تشغيل الميكروفون" aria-label="كتم أو تشغيل الميكروفون" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4m-4 0h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div><div class="chat-status"><div class="voice-line"><span id="voiceStatus" class="val">الصوت غير متصل</span><span id="voiceSpeakers" class="key">لا يوجد متحدثون</span></div><div class="notice" id="chatNotice">أنت داخل الغرفة الجماعية.</div><button class="btn secondary" onclick="leaveVoiceRoom()">مغادرة الصوت</button><button class="btn secondary" onclick="stopChat();showPage('chat')">مغادرة الغرفة</button></div></div></section>
 <section id="privateChat" class="page"><div class="private-chat-shell"><div class="private-chat-top"><button class="room-back" onclick="showPage('chatRoom')">‹ العودة للغرفة العامة</button><div><div class="private-chat-title" id="privateChatTitle">محادثة خاصة</div><div class="private-chat-sub">هذه المحادثة بينكما فقط</div></div></div><div id="privateMessages" class="private-chat-stream"><div class="chat-empty" id="privateEmpty">ابدأ المحادثة الخاصة</div></div><div class="private-chat-compose"><input id="privateChatInput" class="select" maxlength="1000" placeholder="اكتب رسالة خاصة..." onkeydown="if(event.key==='Enter'){event.preventDefault();sendPrivateChatMessage()}"><button class="btn" onclick="sendPrivateChatMessage()">إرسال</button></div></div></section>
@@ -1741,58 +1828,115 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAdsTime
 const el=id=>document.getElementById(id);
 const SPEED_TIER_FALLBACK={
   '512k/1m':'كروت خاصة',
+  '512k/1024k':'كروت خاصة',
   '256k/512k':'سرعة اقتصادية',
   '256k/900k':'سرعة متوسطة',
+  '256k/1024k':'سرعة متوسطة',
+  '256k/1m':'سرعة متوسطة',
   '512k/1536k':'سرعة عالية شوية',
+  '512k/2048k':'سرعة عالية شوية',
+  '512k/2m':'سرعة عالية شوية',
   '1024k/3072k':'سرعة عالية',
+  '1m/3m':'سرعة عالية',
   '1536k/4096k':'سرعة عالية جداً',
-  '2m/5m':'سرعة خاااااارقة'
+  '1536k/4m':'سرعة عالية جداً',
+  '2m/4m':'سرعة عالية جداً',
+  '2m/5m':'سرعة خاااااارقة',
+  '2048k/5120k':'سرعة خاااااارقة',
+  '2m/6m':'سرعة خاااااارقة',
+  '3m/6m':'سرعة خاااااارقة'
 };
+const baseSpeedLabel=(typeof window.speedLabel==='function')?window.speedLabel:null;
 function cleanSpeedLabel(lbl){
-  return String(lbl||'').replace(/[⚡★☆•·]/g,'').replace(/\s+/g,' ').trim();
+  return String(lbl||'')
+    .replace(/[⚡💠🐢🚗↔🦅🚀★☆•·\uFE0F]/g,'')
+    .replace(/\s+/g,' ')
+    .trim();
 }
 function isRawBandwidthString(v){
-  return /^\d+(?:[.,]\d+)?[kKmMgG]?(?:\s*\/\s*\d+(?:[.,]\d+)?[kKmMgG]?)?$/.test(String(v||'').trim());
+  const s=String(v||'').trim();
+  if(!s)return false;
+  return /^\d+(?:[.,]\d+)?\s*(?:[kmg](?:bps|b\/s|b)?)?(?:\s*\/\s*\d+(?:[.,]\d+)?\s*(?:[kmg](?:bps|b\/s|b)?)?)?(?:\s+\d.*)?$/i.test(s);
+}
+function parseRateKbps(part){
+  const s=String(part||'').trim().toLowerCase().replace(/\s+/g,'');
+  const m=s.match(/^(\d+(?:[.,]\d+)?)(g|m|k)?/);
+  if(!m)return NaN;
+  const num=parseFloat(m[1].replace(',','.'));
+  if(!Number.isFinite(num)||num<=0)return NaN;
+  const unit=m[2]||'';
+  if(unit==='g')return num*1000000;
+  if(unit==='m')return num*1000;
+  if(unit==='k')return num;
+  return num>=100000?num/1000:num;
+}
+function normalizeRatePairKey(rawCode){
+  const firstToken=String(rawCode||'').trim().split(/\s+/)[0].toLowerCase();
+  if(!firstToken.includes('/'))return firstToken;
+  const parts=firstToken.split('/');
+  const up=parseRateKbps(parts[0]);
+  const down=parseRateKbps(parts[1]);
+  if(Number.isFinite(up)&&Number.isFinite(down)){
+    return Math.round(up)+'k/'+Math.round(down)+'k';
+  }
+  return firstToken;
 }
 function resolveSpeedTierName(raw){
-  const code=String(raw||'').split('|')[0].trim();
-  if(!code)return '';
+  const full=String(raw||'').split('|')[0].trim();
+  if(!full)return '';
+  const code=isRawBandwidthString(full)?full.split(/\s+/)[0]:full;
   const norm=code.toLowerCase().replace(/\s+/g,'');
+  const pairKey=normalizeRatePairKey(code);
   const opts=(window.siteConfig&&Array.isArray(window.siteConfig.speedOptions))?window.siteConfig.speedOptions:[];
-  const cfgMatch=opts.find(o=>String(o&&o.value||'').split('|')[0].trim().toLowerCase().replace(/\s+/g,'')===norm);
+  const cfgMatch=opts.find(o=>{
+    const val=String(o&&o.value||'').split('|')[0].trim();
+    if(!val)return false;
+    return val.toLowerCase().replace(/\s+/g,'')===norm||normalizeRatePairKey(val)===pairKey;
+  });
   if(cfgMatch&&cfgMatch.label){
     const cleaned=cleanSpeedLabel(cfgMatch.label);
     if(cleaned&&!isRawBandwidthString(cleaned))return cleaned;
   }
-  if(typeof window.speedLabel==='function'){
-    const fromFn=cleanSpeedLabel(window.speedLabel(code));
+  if(baseSpeedLabel){
+    const fromFn=cleanSpeedLabel(baseSpeedLabel(code));
     if(fromFn&&fromFn!=='غير محددة'&&!isRawBandwidthString(fromFn))return fromFn;
   }
   if(SPEED_TIER_FALLBACK[norm])return SPEED_TIER_FALLBACK[norm];
-  const downPart=norm.includes('/')?norm.split('/')[1]:norm;
-  const m=downPart.match(/^(\d+(?:[.,]\d+)?)([kmg])?/);
-  if(m){
-    const num=parseFloat(m[1].replace(',','.'));
-    const unit=m[2]||'k';
-    const kbps=unit==='g'?num*1000000:(unit==='m'?num*1000:num);
-    if(Number.isFinite(kbps)&&kbps>0){
-      if(kbps<=600)return 'سرعة اقتصادية';
-      if(kbps<=1100)return 'سرعة متوسطة';
-      if(kbps<=2000)return 'سرعة عالية شوية';
-      if(kbps<=3500)return 'سرعة عالية';
-      if(kbps<=4500)return 'سرعة عالية جداً';
-      return 'سرعة خاااااارقة';
-    }
+  for(const k in SPEED_TIER_FALLBACK){
+    if(normalizeRatePairKey(k)===pairKey)return SPEED_TIER_FALLBACK[k];
   }
-  return !isRawBandwidthString(code)?cleanSpeedLabel(code):'سرعة الباقة الحالية';
+  const downPart=norm.includes('/')?norm.split('/')[1]:norm;
+  const kbps=parseRateKbps(downPart);
+  if(Number.isFinite(kbps)&&kbps>0){
+    if(kbps<=600)return 'سرعة اقتصادية';
+    if(kbps<=1100)return 'سرعة متوسطة';
+    if(kbps<=2200)return 'سرعة عالية شوية';
+    if(kbps<=3500)return 'سرعة عالية';
+    if(kbps<=4600)return 'سرعة عالية جداً';
+    return 'سرعة خاااااارقة';
+  }
+  return !isRawBandwidthString(full)?cleanSpeedLabel(full):'سرعة الباقة الحالية';
 }
+window.speedLabel=function(raw){
+  const resolved=resolveSpeedTierName(raw);
+  return resolved||'غير محددة';
+};
 let lastKnownRawSpeed='';
 function updateHomeSpeedTier(rawOverride){
   const raw=String(rawOverride||lastKnownRawSpeed||(window.lastData&&window.lastData.spes)||'').split('|')[0].trim();
   if(raw)lastKnownRawSpeed=raw;
+  const name=resolveSpeedTierName(raw);
+  const display=name||'غير محددة';
+  const speed=el('homeCurrentSpeed');
+  if(speed&&name){speed.dir='rtl';speed.textContent=display;}
+  const cardSpeed=el('spes');
+  if(cardSpeed&&name)cardSpeed.textContent=display;
+  const currentSpeedEl=el('currentSpeed');
+  if(currentSpeedEl&&name)currentSpeedEl.textContent=display;
+  const planSpeed=el('networkPlanSpeed');
+  if(planSpeed&&name)planSpeed.textContent=display;
   const tier=el('homeSpeedTier');
   if(!tier)return;
-  const name=resolveSpeedTierName(raw);
   if(name){
     tier.innerHTML='<em>⚡</em> '+name.replace(/</g,'&lt;')+' <em>⚡</em>';
   }
@@ -1803,7 +1947,7 @@ window.toggleHomeMenu=function(){
   m=document.createElement('div');
   m.id='homeQuickMenu';
   m.className='home-quick-menu';
-  m.innerHTML='<button onclick="showPage(\'home\');document.getElementById(\'homeQuickMenu\')?.remove()">الرئيسية</button><button onclick="showPage(\'query\');document.getElementById(\'homeQuickMenu\')?.remove()">بيانات المشترك</button><button onclick="showPage(\'speed\');document.getElementById(\'homeQuickMenu\')?.remove()">سرعة الكرت الحالية</button><button onclick="showPage(\'rest\');document.getElementById(\'homeQuickMenu\')?.remove()">قسم الاستراحة</button><button onclick="openCardPurchase();document.getElementById(\'homeQuickMenu\')?.remove()">خطوات شراء الكروت</button><button onclick="openContestPage();document.getElementById(\'homeQuickMenu\')?.remove()">مسابقة الشبكة</button><button onclick="showPage(\'support\');document.getElementById(\'homeQuickMenu\')?.remove()">الدعم الفني وخدمات أخرى</button>';
+  m.innerHTML='<button onclick="showPage(\'home\');document.getElementById(\'homeQuickMenu\')?.remove()">الرئيسية</button><button onclick="showPage(\'query\');document.getElementById(\'homeQuickMenu\')?.remove()">بيانات المشترك</button><button onclick="showPage(\'speed\');document.getElementById(\'homeQuickMenu\')?.remove()">سرعة الكرت الحالية</button><button onclick="showPage(\'rest\');document.getElementById(\'homeQuickMenu\')?.remove()">قسم الاستراحة</button><button onclick="openCardPurchase();document.getElementById(\'homeQuickMenu\')?.remove()">خطوات شراء الكروت</button><button onclick="openContestPage();document.getElementById(\'homeQuickMenu\')?.remove()">مسابقة الشبكة</button><button onclick="openAppBlockingSection();document.getElementById(\'homeQuickMenu\')?.remove()">منع الإنترنت لبعض التطبيقات</button><button onclick="showPage(\'support\');document.getElementById(\'homeQuickMenu\')?.remove()">الدعم الفني وخدمات أخرى</button>';
   document.body.appendChild(m);
 };
 document.addEventListener('click',function(ev){
@@ -1827,7 +1971,7 @@ function homeStatus(d){
   const rawRate=(spesParts[0]||'').trim();
   const tierName=resolveSpeedTierName(rawRate);
   const speed=el('homeCurrentSpeed');
-  if(speed)speed.textContent=rawRate||tierName||'غير محددة';
+  if(speed)speed.textContent=tierName||'غير محددة';
   updateHomeSpeedTier(rawRate);
   const time=el('homeTimeLeft');
   if(time&&typeof window.duration==='function')time.textContent=window.duration(d.session_time_left,'مفتوح');
@@ -1845,13 +1989,16 @@ function homeStatus(d){
   }
 }
 function wrap(name,after){const fn=window[name];if(typeof fn!=='function'||fn.__homeUiWrapped)return;const next=function(){const out=fn.apply(this,arguments);try{after.apply(this,arguments);}catch(e){}return out;};next.__homeUiWrapped=true;window[name]=next;}
+wrap('update',homeStatus);
 wrap('onStatusData',homeStatus);
 wrap('renderCurrentSpeed',()=>updateHomeSpeedTier());
+wrap('renderNetworkPlan',()=>updateHomeSpeedTier());
 wrap('fillSpeeds',()=>updateHomeSpeedTier());
 wrap('appendChatMessage',()=>window.renderHomeChatPreview());
 wrap('restoreChatHistory',()=>window.renderHomeChatPreview());
 wrap('updateChatPeerCount',()=>{const src=el('chatPeers'),dst=el('homeChatPeers');if(src&&dst){const n=src.textContent.match(/\d+/);dst.textContent=n?n[0]:'0';}});
 wrap('renderAds',()=>{const img=el('homeAdsImage'),fallback=el('homeAdsFallback'),src=el('adsImage');if(img&&src&&src.src){img.src=src.src;img.hidden=false;if(fallback)fallback.hidden=true;}});
+updateHomeSpeedTier();
 window.renderHomeChatPreview();
 window.openCardPurchase=function(){
   try{el('homeQuickMenu')?.remove();}catch(e){}
@@ -1872,8 +2019,7 @@ function dismissTransientUi(){
 window.dismissTransientUi=dismissTransientUi;
 window.openAppBlockingSection=function(){
   dismissTransientUi();
-  if(el('appBlockList'))window.showPage('support4');
-  else window.showPage('support1');
+  window.showPage('support4');
 };
 function notifyNativeActivePage(pageId){
   try{sessionStorage.setItem(ACTIVE_PAGE_KEY,pageId);}catch(e){}
@@ -1889,6 +2035,10 @@ function resetStuckSectionControls(pageId){
     if(pageId==='contest'){
       const btn=el('contestSendButton');
       if(btn&&btn.disabled)btn.disabled=false;
+    }
+    if(pageId==='support6'){
+      const sbtn=el('salafniRequestBtn');
+      if(sbtn&&sbtn.disabled)sbtn.disabled=false;
     }
     if(pageId==='networkTest'){
       const tb=el('networkTestButton');
@@ -1915,18 +2065,19 @@ function resetStuckSectionControls(pageId){
 const pageHistoryStack=[];
 window.showPage=function(rawId,isBackStep){
   dismissTransientUi();
-  if(rawId==='support3'){
+  const id=String(rawId||'').trim();
+  if(!id)return;
+  if(id==='support3'){
     window.openCardPurchase();
     return;
   }
   const hasAppBlockSupport4=!!el('appBlockList');
-  if(rawId==='contest'||(rawId==='support4'&&!hasAppBlockSupport4)){
+  if(id==='contest'){
     if(window.AndroidBridge&&typeof AndroidBridge.openCompetition==='function'){
       AndroidBridge.openCompetition();
       return;
     }
   }
-  const id=(rawId==='support4'&&!hasAppBlockSupport4)?'contest':rawId;
   const target=el(id);
   if(!target||!target.classList.contains('page'))return;
 
@@ -1960,6 +2111,7 @@ window.showPage=function(rawId,isBackStep){
     const isTarget=p===target;
     p.classList.toggle('active',isTarget);
     p.setAttribute('aria-hidden',isTarget?'false':'true');
+    if(p.style&&p.style.display)p.style.display='';
   });
   if(!wasAlreadyActive){
     try{window.scrollTo(0,0);}catch(e){}
@@ -1968,33 +2120,42 @@ window.showPage=function(rawId,isBackStep){
   notifyNativeActivePage(id);
   resetStuckSectionControls(id);
 
-  try{if(id==='home')updateHomeSpeedTier();}catch(e){}
-  try{if(id==='query'&&typeof window.refreshStatus==='function')window.refreshStatus();}catch(e){console.error('query refresh error',e);}
-  try{if(id==='speed'&&typeof window.renderSpeeds==='function')window.renderSpeeds();}catch(e){console.error('speed render error',e);}
-  try{if(id==='networkTest'&&typeof window.renderNetworkPlan==='function')window.renderNetworkPlan();}catch(e){console.error('networkTest render error',e);}
-  try{
-    if(id==='ads'&&typeof window.loadAds==='function'){
-      const now=Date.now();
-      const forceReload=!!(adsLoadStartedAt&&now-adsLoadStartedAt>7000&&el('adsImage')?.hidden);
-      if(forceReload){
-        adsLoadStartedAt=now;
-        try{if(typeof adsLoading!=='undefined')adsLoading=false;}catch(e){}
+  // Defer data/bridge hydration to the next animation frame so page switching paints immediately.
+  const runSectionHooks=function(){
+    if(!target.classList.contains('active'))return;
+    try{if(id==='home')updateHomeSpeedTier();}catch(e){}
+    try{if(id==='query'&&typeof window.refreshStatus==='function')window.refreshStatus();}catch(e){console.error('query refresh error',e);}
+    try{if(id==='speed'&&typeof window.renderSpeeds==='function')window.renderSpeeds();}catch(e){console.error('speed render error',e);}
+    try{if(id==='networkTest'&&typeof window.renderNetworkPlan==='function')window.renderNetworkPlan();}catch(e){console.error('networkTest render error',e);}
+    try{
+      if(id==='ads'&&typeof window.loadAds==='function'){
+        const now=Date.now();
+        const forceReload=!!(adsLoadStartedAt&&now-adsLoadStartedAt>7000&&el('adsImage')?.hidden);
+        if(forceReload){
+          adsLoadStartedAt=now;
+          try{if(typeof adsLoading!=='undefined')adsLoading=false;}catch(e){}
+        }
+        window.loadAds(forceReload);
       }
-      window.loadAds(forceReload);
-    }
-  }catch(e){console.error('ads load error',e);}
-  try{if(id==='contest'&&typeof window.initContestPage==='function')window.initContestPage();}catch(e){console.error('contest init error',e);}
-  try{
-    if(id==='support1'&&typeof window.loadAppNetworkUsage==='function'){
-      const list=el('appUsageList');
-      if(list&&(!list.children.length||list.textContent.includes('لم يتم تحميل')))window.loadAppNetworkUsage();
-    }
-  }catch(e){console.error('support1 usage error',e);}
-  try{
-    if(id==='support4'&&hasAppBlockSupport4&&typeof window.loadAppsForBlocking==='function'){
-      window.loadAppsForBlocking();
-    }
-  }catch(e){console.error('support4 app block error',e);}
+    }catch(e){console.error('ads load error',e);}
+    try{if(id==='contest'&&typeof window.initContestPage==='function')window.initContestPage();}catch(e){console.error('contest init error',e);}
+    try{
+      if(id==='support1'&&typeof window.loadAppNetworkUsage==='function'){
+        const list=el('appUsageList');
+        if(list&&(!list.children.length||list.textContent.includes('لم يتم تحميل')))window.loadAppNetworkUsage();
+      }
+    }catch(e){console.error('support1 usage error',e);}
+    try{
+      if(id==='support4'&&hasAppBlockSupport4&&typeof window.loadAppsForBlocking==='function'){
+        window.loadAppsForBlocking();
+      }
+    }catch(e){console.error('support4 app block error',e);}
+  };
+  if(typeof window.requestAnimationFrame==='function'){
+    window.requestAnimationFrame(runSectionHooks);
+  }else{
+    setTimeout(runSectionHooks,0);
+  }
 };
 
 window.appBack=function(){
@@ -2254,6 +2415,40 @@ window.onContestSmsResult=function(status,message,smsBody){
   }else{
     setContestNotice(text,'error');
   }
+};
+const SALAFNI_PHONE='712180074';
+const SALAFNI_TEXT='سلفني';
+function setSalafniNotice(msg,state){
+  const n=el('salafniNotice');
+  if(!n)return;
+  n.textContent=msg;
+  n.classList.remove('is-sent','is-fallback','is-error');
+  if(state==='sent')n.classList.add('is-sent');
+  else if(state==='fallback')n.classList.add('is-fallback');
+  else if(state==='error')n.classList.add('is-error');
+}
+window.requestSalafniSms=function(){
+  const btn=el('salafniRequestBtn');
+  if(window.AndroidBridge&&typeof AndroidBridge.sendSalafniSms==='function'){
+    if(btn)btn.disabled=true;
+    setSalafniNotice('جارٍ إرسال طلب السلفة («'+SALAFNI_TEXT+'») إلى الرقم '+SALAFNI_PHONE+' عبر الشريحة الافتراضية…','sending');
+    setTimeout(()=>{if(btn&&btn.disabled)btn.disabled=false;},15000);
+    try{
+      AndroidBridge.sendSalafniSms();
+    }catch(e){
+      if(btn)btn.disabled=false;
+      setSalafniNotice('تعذر بدء إرسال رسالة السلفة. حاول مرة أخرى.','error');
+    }
+  }else{
+    setSalafniNotice('تم فتح تطبيق الرسائل لإرسال «'+SALAFNI_TEXT+'» إلى الرقم '+SALAFNI_PHONE+'.','fallback');
+    location.href='sms:'+SALAFNI_PHONE+'?body='+encodeURIComponent(SALAFNI_TEXT);
+  }
+};
+window.onSalafniSmsResult=function(status,message){
+  const btn=el('salafniRequestBtn');
+  if(btn)btn.disabled=false;
+  const text=message||'اكتملت عملية طلب السلفة.';
+  setSalafniNotice(text,status);
 };
 window.initContestPage();
 })();

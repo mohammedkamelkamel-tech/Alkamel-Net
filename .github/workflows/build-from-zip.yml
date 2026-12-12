@@ -182,8 +182,11 @@ jobs:
           set -euo pipefail
           HD_FILE="$PROJECT_DIR/app/src/main/assets/hd/index.html"
           test -s "$HD_FILE"
-          grep -q "goService('live1')" "$PROJECT_DIR/app/src/main/assets/home.html"
-          grep -q "goService('live2')" "$PROJECT_DIR/app/src/main/assets/home.html"
+          grep -q 'id="mainLiveHeroBtn"' "$PROJECT_DIR/app/src/main/assets/home.html"
+          grep -q "openMainLive()" "$PROJECT_DIR/app/src/main/assets/home.html"
+          ! grep -q "live-sub-1" "$PROJECT_DIR/app/src/main/assets/home.html"
+          ! grep -q "live-sub-2" "$PROJECT_DIR/app/src/main/assets/home.html"
+          ! grep -q "live-sub-hd" "$PROJECT_DIR/app/src/main/assets/home.html"
           grep -q "AndroidBridge.applyNetworkSetting(o.value,flag)" "$PROJECT_DIR/app/src/main/assets/home.html"
           grep -q "speed-blink" "$PROJECT_DIR/app/src/main/assets/home.html"
           grep -q "maskCardNumber(d.username)" "$PROJECT_DIR/app/src/main/assets/home.html"

@@ -324,10 +324,20 @@ class CompetitionOverlay(
     }
 
     fun onResume() {
-        competitionWeb?.onResume()
-        competitionWeb?.resumeTimers()
-        if (isVisible() && competitionWeb?.progress == 100) {
-            showLoading(false)
+        val wv = competitionWeb ?: return
+        wv.onResume()
+        wv.resumeTimers()
+        if (isVisible()) {
+            rootView.bringToFront()
+            wv.isEnabled = true
+            wv.requestFocus()
+            wv.invalidate()
+            val cur = wv.url.orEmpty()
+            if (cur.isBlank() || cur == "about:blank") {
+                open(lastLoadedUrl)
+            } else if (wv.progress >= 95 && !hadMainFrameError) {
+                showLoading(false)
+            }
         }
     }
 
@@ -688,7 +698,8 @@ class CompetitionOverlay(
                 val caps = cm.getNetworkCapabilities(active) ?: return false
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             } else {
                 @Suppress("DEPRECATION")
                 cm.activeNetworkInfo?.isConnected == true

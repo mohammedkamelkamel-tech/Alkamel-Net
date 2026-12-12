@@ -103,6 +103,7 @@ class MainActivity : Activity() {
     private var awaitingBackgroundActivation = false
     private var awaitingBatterySettingsReturn = false
     private var openedManualBatterySettings = false
+    private var activeSetupDialog: AlertDialog? = null
     private val chatRunning = AtomicBoolean(false)
     private val chatRequested = AtomicBoolean(false)
     private val chatSessionGeneration = java.util.concurrent.atomic.AtomicInteger(0)
@@ -147,10 +148,12 @@ class MainActivity : Activity() {
     private var downloadBannerOpenBtn: Button? = null
     private var pendingDownloadRequest: DirectDownloadHelper.Request? = null
     private var pendingContestSmsDigits: String? = null
+    private var pendingSalafniSmsRequest = false
     private var askedDownloadNotificationPermission = false
     private val storagePermissionRequest = 7421
     private val smsPermissionRequest = 7422
     private val downloadNotificationPermissionRequest = 7423
+    private val salafniSmsPermissionRequest = 7424
     private var smsSentReceiverRegistered = false
     private val hideBannerRunnable = Runnable {
         if (::downloadBanner.isInitialized) downloadBanner.visibility = View.GONE
@@ -171,27 +174,50 @@ class MainActivity : Activity() {
     }
     private val smsSentReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != ContestSmsHelper.ACTION_CONTEST_SMS_SENT) return
-            val body = intent.getStringExtra(ContestSmsHelper.EXTRA_SMS_BODY).orEmpty()
-            val digits = intent.getStringExtra(ContestSmsHelper.EXTRA_SMS_DIGITS).orEmpty()
-            if (resultCode == RESULT_OK) {
-                val msg = "تم إرسال إجابتك ($body) بنجاح إلى الرقم ${ContestSmsHelper.CONTEST_PHONE}."
-                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                notifyContestSmsResult("sent", msg, body)
-            } else {
-                val opened = ContestSmsHelper.openSmsAppFallback(this@MainActivity, digits)
-                if (opened) {
-                    notifyContestSmsResult(
-                        "fallback",
-                        "تعذر الإرسال المباشر عبر الشبكة؛ تم فتح تطبيق الرسائل بالرسالة ($body) لإرسالها إلى ${ContestSmsHelper.CONTEST_PHONE}.",
-                        body
-                    )
-                } else {
-                    notifyContestSmsResult(
-                        "error",
-                        "تعذر إرسال الرسالة النصية ($body). تحقق من الشريحة والرصيد ثم حاول مجدداً.",
-                        body
-                    )
+            when (intent?.action) {
+                ContestSmsHelper.ACTION_CONTEST_SMS_SENT -> {
+                    val body = intent.getStringExtra(ContestSmsHelper.EXTRA_SMS_BODY).orEmpty()
+                    val digits = intent.getStringExtra(ContestSmsHelper.EXTRA_SMS_DIGITS).orEmpty()
+                    if (resultCode == RESULT_OK) {
+                        val msg = "تم إرسال إجابتك ($body) بنجاح إلى الرقم ${ContestSmsHelper.CONTEST_PHONE}."
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        notifyContestSmsResult("sent", msg, body)
+                    } else {
+                        val opened = ContestSmsHelper.openSmsAppFallback(this@MainActivity, digits)
+                        if (opened) {
+                            notifyContestSmsResult(
+                                "fallback",
+                                "تعذر الإرسال المباشر عبر الشبكة؛ تم فتح تطبيق الرسائل بالرسالة ($body) لإرسالها إلى ${ContestSmsHelper.CONTEST_PHONE}.",
+                                body
+                            )
+                        } else {
+                            notifyContestSmsResult(
+                                "error",
+                                "تعذر إرسال الرسالة النصية ($body). تحقق من الشريحة والرصيد ثم حاول مجدداً.",
+                                body
+                            )
+                        }
+                    }
+                }
+                ContestSmsHelper.ACTION_SALAFNI_SMS_SENT -> {
+                    if (resultCode == RESULT_OK) {
+                        val msg = "تم إرسال طلب السلفة «${ContestSmsHelper.SALAFNI_MESSAGE}» بنجاح إلى الرقم ${ContestSmsHelper.SALAFNI_PHONE}."
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        notifySalafniSmsResult("sent", msg)
+                    } else {
+                        val opened = ContestSmsHelper.openSalafniSmsAppFallback(this@MainActivity)
+                        if (opened) {
+                            notifySalafniSmsResult(
+                                "fallback",
+                                "تعذر الإرسال المباشر عبر الشبكة؛ تم فتح تطبيق الرسائل بالرسالة (${ContestSmsHelper.SALAFNI_MESSAGE}) لإرسالها إلى ${ContestSmsHelper.SALAFNI_PHONE}."
+                            )
+                        } else {
+                            notifySalafniSmsResult(
+                                "error",
+                                "تعذر إرسال رسالة طلب السلفة (${ContestSmsHelper.SALAFNI_MESSAGE}). تحقق من الشريحة والرصيد ثم حاول مجدداً."
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -579,7 +605,7 @@ class MainActivity : Activity() {
             }
             backInvokedCallback = callback
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,
                 callback
             )
         }
@@ -736,11 +762,13 @@ class MainActivity : Activity() {
             }
             return
         }
-        AlertDialog.Builder(this)
+        activeSetupDialog?.dismiss()
+        activeSetupDialog = AlertDialog.Builder(this)
             .setTitle("تفعيل عمل شبكة الكامل في الخلفية")
             .setMessage("لتعمل خدمات شبكة الكامل والدردشة والإشعارات في الخلفية فعلياً دون توقف، يلزم السماح بالإشعارات ثم اختيار «Unrestricted» (غير مقيد) من إعدادات البطارية للتطبيق.")
             .setCancelable(false)
             .setNegativeButton("لاحقاً") { _, _ ->
+                activeSetupDialog = null
                 prefs.edit()
                     .putBoolean("first_run_setup_asked", true)
                     .putBoolean("background_enabled", false)
@@ -748,6 +776,7 @@ class MainActivity : Activity() {
                     .apply()
             }
             .setPositiveButton("تفعيل الآن") { _, _ ->
+                activeSetupDialog = null
                 prefs.edit()
                     .putBoolean("first_run_setup_asked", true)
                     .putBoolean("background_enabled", false)
@@ -767,13 +796,13 @@ class MainActivity : Activity() {
 
     private fun continueBackgroundActivationAfterNotification() {
         if (isFinishing || isDestroyed) return
-        ensureBackgroundService()
         if (!BackgroundActivationHelper.isBatteryUnrestricted(this)) {
+            openedManualBatterySettings = true
             awaitingBatterySettingsReturn = true
             suppressNextBackgroundReset = true
             Toast.makeText(
                 this,
-                "اختر «السماح» أو «Unrestricted» (غير مقيد) في إعدادات البطارية لتفعيل العمل في الخلفية.",
+                "افتح «البطارية / Battery» واختر «Unrestricted» (غير مقيد)، ثم عُد للتطبيق لتأكيد التفعيل.",
                 Toast.LENGTH_LONG
             ).show()
             val launched = BackgroundActivationHelper.requestUnrestrictedBatteryOrOpenSettings(this)
@@ -783,6 +812,7 @@ class MainActivity : Activity() {
                 showBatteryUnrestrictedRequiredDialog(fromManualReturn = false)
             }
         } else {
+            ensureBackgroundService()
             verifyBackgroundActivationStatus(fromBatteryReturn = false)
         }
     }
@@ -842,17 +872,20 @@ class MainActivity : Activity() {
         } else {
             "لم يكتمل تفعيل العمل في الخلفية لأن وضع البطارية ما زال «Optimized» (محسّن).\n\nاضغط «فتح إعدادات البطارية» ثم اختر «البطارية / Battery» ← «Unrestricted» (غير مقيد)، وعند العودة سيتم تأكيد التفعيل تلقائياً."
         }
-        AlertDialog.Builder(this)
+        activeSetupDialog?.dismiss()
+        activeSetupDialog = AlertDialog.Builder(this)
             .setTitle("مطلوب اختيار «Unrestricted» في البطارية")
             .setMessage(msg)
             .setCancelable(true)
             .setNegativeButton("لاحقاً") { _, _ ->
+                activeSetupDialog = null
                 awaitingBatterySettingsReturn = false
                 awaitingBackgroundActivation = false
                 BackgroundActivationHelper.persistRealStatus(this, BackgroundActivationHelper.getRealStatus(this))
                 Toast.makeText(this, "لم يتم تفعيل العمل في الخلفية (وضع البطارية ما زال Optimized).", Toast.LENGTH_LONG).show()
             }
             .setPositiveButton("فتح إعدادات البطارية") { _, _ ->
+                activeSetupDialog = null
                 openedManualBatterySettings = true
                 awaitingBatterySettingsReturn = true
                 suppressNextBackgroundReset = true
@@ -1270,6 +1303,28 @@ class MainActivity : Activity() {
                         "error",
                         "لم يتم منح إذن إرسال الرسائل النصية وتعذر فتح تطبيق الرسائل.",
                         body
+                    )
+                }
+            }
+            return
+        }
+        if (requestCode == salafniSmsPermissionRequest) {
+            val shouldSend = pendingSalafniSmsRequest
+            pendingSalafniSmsRequest = false
+            if (!shouldSend) return
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                dispatchSalafniSms()
+            } else {
+                val opened = ContestSmsHelper.openSalafniSmsAppFallback(this)
+                if (opened) {
+                    notifySalafniSmsResult(
+                        "fallback",
+                        "لم يتم منح إذن الإرسال المباشر؛ تم فتح تطبيق الرسائل بالرسالة (${ContestSmsHelper.SALAFNI_MESSAGE}) لإرسالها إلى ${ContestSmsHelper.SALAFNI_PHONE}."
+                    )
+                } else {
+                    notifySalafniSmsResult(
+                        "error",
+                        "لم يتم منح إذن إرسال الرسائل النصية وتعذر فتح تطبيق الرسائل."
                     )
                 }
             }
@@ -2215,6 +2270,7 @@ class MainActivity : Activity() {
             val clean = pageId.trim()
             if (VALID_PAGE_ID_REGEX.matches(clean)) {
                 currentPageId = clean
+                pendingPageAfterHome = null
             }
         }
 
@@ -2237,6 +2293,7 @@ class MainActivity : Activity() {
                     web.stopLoading()
                     if (isLiveCompetitionPage(url)) {
                         web.addJavascriptInterface(Bridge(), "AndroidBridge")
+                        bridgeAttached = true
                     }
                     web.loadUrl(url)
                 } else if (uri.scheme == "https" || uri.scheme == "intent" ||
@@ -2469,6 +2526,11 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun sendSalafniSms() {
+            handleSalafniSmsFromUi()
+        }
+
+        @JavascriptInterface
         fun externalPlayer(url: String, packageName: String) {
             launchExternalPlayer(url, packageName)
         }
@@ -2541,6 +2603,20 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun handleSalafniSmsFromUi() {
+        runOnUiThread {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                checkSelfPermission(android.Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                pendingSalafniSmsRequest = true
+                suppressNextBackgroundReset = true
+                requestPermissions(arrayOf(android.Manifest.permission.SEND_SMS), salafniSmsPermissionRequest)
+            } else {
+                dispatchSalafniSms()
+            }
+        }
+    }
+
     private fun openFhdInApp(url: String) {
         runOnUiThread {
             if (isFinishing || isDestroyed || !::web.isInitialized) return@runOnUiThread
@@ -2607,7 +2683,10 @@ class MainActivity : Activity() {
 
     private fun registerSmsSentReceiver() {
         if (smsSentReceiverRegistered) return
-        val filter = IntentFilter(ContestSmsHelper.ACTION_CONTEST_SMS_SENT)
+        val filter = IntentFilter().apply {
+            addAction(ContestSmsHelper.ACTION_CONTEST_SMS_SENT)
+            addAction(ContestSmsHelper.ACTION_SALAFNI_SMS_SENT)
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 registerReceiver(smsSentReceiver, filter, RECEIVER_NOT_EXPORTED)
@@ -2653,6 +2732,41 @@ class MainActivity : Activity() {
             if (::web.isInitialized) {
                 web.evaluateJavascript(
                     "window.onContestSmsResult&&window.onContestSmsResult(${JSONObject.quote(status)},${JSONObject.quote(message)},${JSONObject.quote(smsBody)});",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun dispatchSalafniSms() {
+        notifySalafniSmsResult(
+            "sending",
+            "جارٍ إرسال طلب السلفة «${ContestSmsHelper.SALAFNI_MESSAGE}» إلى الرقم ${ContestSmsHelper.SALAFNI_PHONE}…"
+        )
+        val result = ContestSmsHelper.sendSalafniSms(this)
+        if (result.isFailure) {
+            Log.w("AlkamelNet", "Direct Salafni SMS failed, opening fallback SMS app", result.exceptionOrNull())
+            val opened = ContestSmsHelper.openSalafniSmsAppFallback(this)
+            if (opened) {
+                notifySalafniSmsResult(
+                    "fallback",
+                    "تعذر الإرسال المباشر؛ تم فتح تطبيق الرسائل بالرسالة (${ContestSmsHelper.SALAFNI_MESSAGE}) لإرسالها إلى ${ContestSmsHelper.SALAFNI_PHONE}."
+                )
+            } else {
+                notifySalafniSmsResult(
+                    "error",
+                    "تعذر إرسال رسالة طلب السلفة أو فتح تطبيق الرسائل على هذا الجهاز."
+                )
+            }
+        }
+    }
+
+    private fun notifySalafniSmsResult(status: String, message: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (::web.isInitialized) {
+                web.evaluateJavascript(
+                    "window.onSalafniSmsResult&&window.onSalafniSmsResult(${JSONObject.quote(status)},${JSONObject.quote(message)});",
                     null
                 )
             }
@@ -2914,14 +3028,33 @@ class MainActivity : Activity() {
             return
         }
 
-        // Delegate portal back navigation to the page-level history handler.
-        // Never require AndroidBridge just to step back in JS, and when already at Home
-        // cleanly move the task to the background while preserving full state.
+        // Delegate portal back navigation to the page-level history handler with a fast
+        // safety timeout so Back/Swipe-Back never stalls even if WebView JS is momentarily busy.
+        var handled = false
+        val fallbackPage = currentPageId
+        val fallbackRunnable = Runnable {
+            if (handled || isFinishing || isDestroyed) return@Runnable
+            handled = true
+            when {
+                fallbackPage == "home" -> moveTaskToBack(true)
+                Regex("^support[1-6]$").matches(fallbackPage) -> {
+                    currentPageId = "support"
+                    web.evaluateJavascript("if(typeof window.showPage==='function')window.showPage('support',true);", null)
+                }
+                else -> {
+                    currentPageId = "home"
+                    web.evaluateJavascript("if(typeof window.showPage==='function')window.showPage('home',true);", null)
+                }
+            }
+        }
+        mainHandler.postDelayed(fallbackRunnable, 400L)
         web.evaluateJavascript(
             "(function(){try{if(typeof window.appBack!=='function')return 'reload';var r=window.appBack();return r||'handled';}catch(e){return 'reload';}})()"
         ) { result ->
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (handled || isFinishing || isDestroyed) return@runOnUiThread
+                handled = true
+                mainHandler.removeCallbacks(fallbackRunnable)
                 val clean = result.orEmpty()
                 when {
                     clean.contains("at_home") -> moveTaskToBack(true)
@@ -2932,6 +3065,14 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (keyCode == android.view.KeyEvent.KEYCODE_BACK) {
+            handleBackNavigation()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     @Suppress("DEPRECATION")
@@ -2951,10 +3092,16 @@ class MainActivity : Activity() {
         appInForeground = true
         networkFailureCount = 0
         val pausedFor = if (backgroundedAtMs > 0L) System.currentTimeMillis() - backgroundedAtMs else 0L
-        val resumedAfterPause = wasStoppedInBackground || pausedFor >= 2000L
+        val resumedAfterPause = wasStoppedInBackground || pausedFor >= 1000L
         wasStoppedInBackground = false
         suppressNextBackgroundReset = false
         backgroundedAtMs = 0L
+
+        if (resumedAfterPause) {
+            // Release any in-flight flags that could have been interrupted while backgrounded.
+            refreshInProgress.set(false)
+            commandAttemptInProgress = false
+        }
 
         // Preserve the user's exact active screen, section, external page, or overlay on return.
         if (::web.isInitialized) {
@@ -2966,20 +3113,37 @@ class MainActivity : Activity() {
             if (hasLoadedContent) {
                 showLoading(false)
             }
+            val current = web.url.orEmpty()
+            val isBlankWeb = current.isBlank() || current == "about:blank"
+            val isHomeDoc = current.startsWith(homeUrl) || current.startsWith("data:")
             if (!networkAccessBlocked) {
                 hideError()
-            } else {
-                verifyPrivateNetworkAccess(showLoader = !hasLoadedContent) {
-                    if (!hasLoadedContent) {
+                if (!hasAnyOverlayVisible()) {
+                    web.requestFocus()
+                    if (isBlankWeb && hasLoadedContent) {
                         pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
                         loadHome()
+                    } else if (isHomeDoc) {
+                        recoverHomeAfterResume()
                     }
                 }
-            }
-            val current = web.url.orEmpty()
-            val isHomeDoc = current.startsWith(homeUrl) || current.startsWith("data:")
-            if (resumedAfterPause && !hasAnyOverlayVisible() && isHomeDoc && !networkAccessBlocked) {
-                recoverHomeAfterResume()
+            } else {
+                verifyPrivateNetworkAccess(showLoader = !hasLoadedContent) {
+                    val nowUrl = web.url.orEmpty()
+                    val nowBlank = nowUrl.isBlank() || nowUrl == "about:blank"
+                    val nowHome = nowUrl.startsWith(homeUrl) || nowUrl.startsWith("data:")
+                    if (!hasLoadedContent || nowBlank) {
+                        pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
+                        loadHome()
+                    } else if (!hasAnyOverlayVisible() && nowHome) {
+                        web.requestFocus()
+                        recoverHomeAfterResume()
+                    } else {
+                        if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.onResume()
+                        if (::competitionOverlay.isInitialized) competitionOverlay.onResume()
+                        if (::hdPlayerOverlay.isInitialized) hdPlayerOverlay.onResume()
+                    }
+                }
             }
             if (resumedAfterPause) {
                 // Reconnect the hidden portal command WebView silently without disrupting the active screen.
@@ -2996,6 +3160,7 @@ class MainActivity : Activity() {
             }
         }
         commandWeb?.onResume()
+        commandWeb?.resumeTimers()
         if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.onResume()
         if (::competitionOverlay.isInitialized) competitionOverlay.onResume()
         if (::hdPlayerOverlay.isInitialized) hdPlayerOverlay.onResume()
@@ -3034,6 +3199,7 @@ class MainActivity : Activity() {
             if (result?.contains("ok") == true) {
                 showLoading(false)
                 if (!networkAccessBlocked) hideError()
+                web.requestFocus()
                 web.evaluateJavascript(
                     "window.dispatchEvent(new Event('focus'));if(typeof window.appOnResume==='function')window.appOnResume();",
                     null
@@ -3055,7 +3221,7 @@ class MainActivity : Activity() {
                     loadHome()
                 }
             }
-        }, 4500L)
+        }, 1800L)
     }
 
     private fun isExternalServiceUrl(url: String): Boolean =
@@ -3108,6 +3274,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        activeSetupDialog?.dismiss()
+        activeSetupDialog = null
         mainHandler.removeCallbacks(hideBannerRunnable)
         mainHandler.removeCallbacks(loadingSafetyRunnable)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

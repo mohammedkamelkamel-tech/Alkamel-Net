@@ -145,6 +145,20 @@ def patch_manifest(manifest_path: pathlib.Path) -> None:
             raise SystemExit("Missing </application> tag in AndroidManifest.xml")
         text = text.replace("</application>", provider, 1)
 
+    if "android.webkit.WebView.MetricsOptOut" not in text:
+        webview_meta = (
+            '        <meta-data\n'
+            '            android:name="android.webkit.WebView.MetricsOptOut"\n'
+            '            android:value="true" />\n'
+            '        <meta-data\n'
+            '            android:name="android.webkit.WebView.EnableSafeBrowsing"\n'
+            '            android:value="false" />\n'
+            '    </application>'
+        )
+        if "</application>" not in text:
+            raise SystemExit("Missing </application> tag in AndroidManifest.xml")
+        text = text.replace("</application>", webview_meta, 1)
+
     # 5. Prevent Activity recreation on theme, layout, density, font, or resize changes + singleTop
     text = text.replace(
         'android:configChanges="orientation|screenSize|keyboardHidden"',
@@ -186,29 +200,49 @@ def patch_home_rest_and_labels(home_path: pathlib.Path) -> None:
     text = home_path.read_text(encoding="utf-8")
     # Hide visible raw URLs in support/home labels
     text = text.replace("عرض صفحة k.net/Card.html", "طرق الدفع والمحافظ المعتمدة")
-    # Upgrade Live section to include prominent Main Live button above sub-buttons (بث 1 / بث مباشر HD / بث 2)
-    old_live_panel = (
-        '<div class="panel"><p class="key">اختر البث المطلوب</p>'
-        '<button class="btn" onclick="goService(\'live1\')">البث المباشر 1</button>'
-        '<button class="btn secondary" onclick="goService(\'live2\')">البث المباشر 2</button>'
-        '<button class="btn" onclick="openHd()">بث HD</button>'
-        '<div class="notice" id="liveNotice"></div></div>'
-    )
-    new_live_panel = (
-        '<div class="panel live-panel-shell"><p class="key">اختر البث المطلوب</p>'
+    # Upgrade Live section so ONLY the Main Live button (14 channels) exists —
+    # all secondary live buttons (بث 1 / بث مباشر HD / بث 2) are completely removed.
+    new_live_section = (
+        '<section id="live" class="page">'
+        '<button class="back" onclick="showPage(\'home\')">→ الرئيسية</button>'
+        '<h2 class="heading">البث المباشر</h2>'
+        '<div class="panel live-panel-shell">'
+        '<p class="key">البث المباشر الرئيسي (14 قناة)</p>'
         '<button type="button" class="live-main-hero-btn" id="mainLiveHeroBtn" onclick="openMainLive()">'
         '<span class="live-main-dot" aria-hidden="true"></span>'
         '<span class="live-main-label">مشاهدة البث المباشر الرئيسي</span>'
         '<span class="live-main-spacer" aria-hidden="true"></span>'
         '</button>'
-        '<div class="live-sub-grid" aria-label="قنوات البث الفرعية">'
-        '<button type="button" class="live-sub-btn live-sub-1" onclick="goService(\'live1\')"><span class="live-sub-ico" aria-hidden="true">📺</span><b>بث 1</b></button>'
-        '<button type="button" class="live-sub-btn live-sub-hd" onclick="openHd()"><span class="live-sub-ico" aria-hidden="true">🖥️</span><b>بث مباشر HD</b></button>'
-        '<button type="button" class="live-sub-btn live-sub-2" onclick="goService(\'live2\')"><span class="live-sub-ico" aria-hidden="true">📺</span><b>بث 2</b></button>'
-        '</div><div class="notice" id="liveNotice"></div></div>'
+        '<div class="notice" id="liveNotice"></div>'
+        '</div>'
+        '<div class="panel service-notes"><h3>ملاحظات مهمة للبث المباشر</h3><ol>'
+        '<li>يجمع زر «مشاهدة البث المباشر الرئيسي» جميع القنوات الـ 14 (قناة HD والقنوات 1 إلى 13) في مشغل واحد سريع داخل التطبيق مع تضخيم الصوت حتى 300% والتبديل الفوري بين القنوات.</li>'
+        '<li>إذا لم تجد المباراة التي تريدها أو لاحظت تقطّعاً في إحدى القنوات، بدّل مباشرة بين القنوات الـ 14 من نفس المشغل.</li>'
+        '<li>إذا لم يكن مقاس الفيديو مناسباً لشاشة جوالك، استخدم زر التكبير الأفقي أو زر «ملائمة»، أو افتح البث عبر <bdi dir="ltr">MX Player</bdi> أو <bdi dir="ltr">VLC</bdi>.</li>'
+        '<li>إذا كان صوت القناة منخفضاً، استخدم شريط تضخيم الصوت داخل المشغل (حتى 300%) أو جرّب <bdi dir="ltr">MX Player</bdi> أو <bdi dir="ltr">VLC</bdi>.</li>'
+        '</ol></div></section>'
     )
-    if "mainLiveHeroBtn" not in text and old_live_panel in text:
-        text = text.replace(old_live_panel, new_live_panel, 1)
+    text = re.sub(
+        r'<section id="live" class="page">.*?</section>',
+        new_live_section,
+        text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    new_hd_section = (
+        '<section id="hd" class="page">'
+        '<button class="back" onclick="showPage(\'home\')">→ الرئيسية</button>'
+        '<h2 class="heading">البث المباشر الرئيسي</h2>'
+        '<div class="panel"><p class="key">مشغل البث المباشر الرئيسي</p>'
+        '<button class="btn" onclick="openMainLive()">مشاهدة البث المباشر الرئيسي</button></div></section>'
+    )
+    text = re.sub(
+        r'<section id="hd" class="page">.*?</section>',
+        new_hd_section,
+        text,
+        count=1,
+        flags=re.DOTALL,
+    )
     # Ensure third lounge tab exists inside the Leisure section
     if "الاستراحة الثالثة" not in text:
         anchor = '<button class="btn secondary" onclick="go(\'http://30.10.10.10/\')">☕ الاستراحة الثانية</button>'
@@ -224,6 +258,106 @@ def patch_home_rest_and_labels(home_path: pathlib.Path) -> None:
             "rest2:'http://30.10.10.10/',rest3:'http://30.10.10.10/',",
             1,
         )
+    # Ensure Support Section 2 («المشاكل والحلول») opens its own dedicated troubleshooting UI
+    # and is strictly decoupled from #networkTest
+    new_support2_card = (
+        '<button type="button" class="support-section-card" onclick="showPage(\'support2\')">'
+        '<span class="support-section-icon">🧰</span><strong>المشاكل والحلول</strong>'
+        '<small>حلول سريعة لمشاكل الاتصال</small></button>'
+    )
+    text = re.sub(
+        r'<button[^>]*onclick="showPage\(\'support2\'\)"[^>]*>.*?</button>',
+        new_support2_card,
+        text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    new_support2_section = (
+        '<section id="support2" class="page">'
+        '<button class="back" onclick="showPage(\'support\')">→ الدعم الفني</button>'
+        '<h2 class="heading">المشاكل والحلول</h2>'
+        '<div class="panel faq-panel">'
+        '<div class="faq-hero"><div class="faq-icon" aria-hidden="true">🧰</div>'
+        '<div><h3>المشاكل والحلول</h3><p>إجابات وحلول فورية لأكثر مشاكل الاتصال والخدمات شيوعاً في شبكة الكامل</p></div></div>'
+        '<div class="faq-list">'
+        '<details class="faq-item" open><summary>عدم فتح صفحة تسجيل الدخول أو توقف الإنترنت</summary><p>تأكد من إيقاف بيانات الهاتف (الشريحة) والاتصال بشبكة الواي فاي الخاصة بشبكة الكامل فقط، ثم افتح «بيانات المشترك» واضغط «تحديث البيانات» للتأكد من نشاط الكرت والرصيد.</p></details>'
+        '<details class="faq-item"><summary>بطء التصفح أو تقطّع الاتصال</summary><p>انتقل إلى أقرب نقطة بث لشبكة 5G المفضلة عند توفر التغطية، وراجع قسم «سرعة الكرت الحالية» لاختيار السرعة المناسبة لاستخدامك، كما يمكنك قياس جودة الإشارة من «اختبار اتصالك بالشبكة» في الواجهة الرئيسية.</p></details>'
+        '<details class="faq-item"><summary>نفاد رصيد الكرت بسرعة</summary><p>استخدم قسم «معرفة التطبيقات الأكثر استهلاكاً» لتحديد التطبيقات التي تسحب البيانات، ثم أوقف التحديثات التلقائية من «تحديثات جوجل» واستخدم قسم «منع الإنترنت لبعض التطبيقات».</p></details>'
+        '<details class="faq-item"><summary>تقطّع البث المباشر أو انخفاض الصوت</summary><p>جرّب التبديل بين قنوات «مشاهدة البث المباشر الرئيسي» الـ 14 داخل المشغل، واستخدم شريط تضخيم الصوت (حتى 300%) أو افتح البث عبر MX Player أو VLC.</p></details>'
+        '<details class="faq-item"><summary>تعذر تنزيل الملفات من الاستراحة</summary><p>تأكد من توفر مساحة فارغة على الهاتف؛ تُحفظ الملفات مباشرة في مجلد Downloads. وخلال أوقات المباريات قد تتوقف التنزيلات مؤقتاً لضمان استقرار البث المباشر.</p></details>'
+        '<details class="faq-item"><summary>عدم وصول الإشعارات أو توقف التطبيق بالخلفية</summary><p>اسمح بإذن الإشعارات واضبط وضع البطارية لتطبيق «شبكة الكامل» على «غير مقيد (Unrestricted)» من إعدادات التطبيق في أندرويد.</p></details>'
+        '</div>'
+        '<a class="faq-wa-btn" href="https://wa.me/967772072056">💬 تواصل مع الدعم الفني عبر واتساب</a>'
+        '</div></section>'
+    )
+    text = re.sub(
+        r'<section id="support2" class="page">.*?</section>',
+        new_support2_section,
+        text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    # Rename Support Section 4 card and section heading to «منع الإنترنت لبعض التطبيقات»
+    # while preserving all app-blocking panel controls (#appBlockNotice, #appBlockList) untouched
+    new_support4_card = (
+        '<button type="button" class="support-section-card" onclick="showPage(\'support4\')">'
+        '<span class="support-section-icon">🚫</span><strong>منع الإنترنت لبعض التطبيقات</strong>'
+        '<small>التحكم بالإنترنت لكل تطبيق</small></button>'
+    )
+    text = re.sub(
+        r'<button[^>]*onclick="showPage\(\'support4\'\)"[^>]*>.*?</button>',
+        new_support4_card,
+        text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    text = re.sub(
+        r'(<section id="support4" class="page"><button class="back"[^>]*>.*?</button>)<h2 class="heading">.*?</h2>',
+        r'\1<h2 class="heading">منع الإنترنت لبعض التطبيقات</h2>',
+        text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    # Upgrade Support Section 6 (support6) to «خدمة سلفني» with approved terms & SMS request button
+    new_salafni_card = (
+        '<button type="button" class="support-section-card" onclick="showPage(\'support6\')">'
+        '<span class="support-section-icon">💳</span><strong>خدمة سلفني</strong>'
+        '<small>سلفة كرت أبو 100 ريال عبر SMS</small></button>'
+    )
+    text = re.sub(
+        r'<button[^>]*onclick="showPage\(\'support6\'\)"[^>]*>.*?</button>',
+        new_salafni_card,
+        text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    new_salafni_section = (
+        '<section id="support6" class="page">'
+        '<button class="back" onclick="showPage(\'support\')">→ الدعم الفني</button>'
+        '<h2 class="heading">خدمة سلفني</h2>'
+        '<div class="panel salafni-panel">'
+        '<div class="salafni-hero">'
+        '<div class="salafni-icon" aria-hidden="true">💳</div>'
+        '<div><h3>خدمة سلفني</h3><p>سلفة فورية لكرت فئة «أبو 100 ريال» لمشتركي شبكة الكامل</p></div>'
+        '</div>'
+        '<h4 class="salafni-terms-title">📋 شروط السلفة المعتمدة</h4>'
+        '<ul class="salafni-terms">'
+        '<li><span class="salafni-term-num">1</span><span>تتيح لك خدمة سلفني الحصول على كرت فئة «أبو 100 ريال» كسلفة إلى حين أول إيداع لك.</span></li>'
+        '<li><span class="salafni-term-num">2</span><span>عند أول إيداع، يتم خصم قيمة السلفة وإشعارك برسالة نصية.</span></li>'
+        '<li class="salafni-term-warn"><span class="salafni-term-num">!</span><span>شروط الاستخدام: لا تستطيع استخدام الخدمة إلا بعد أول 10 عمليات شراء من بوت الشبكة.</span></li>'
+        '</ul>'
+        '<button type="button" class="salafni-btn" id="salafniRequestBtn" onclick="requestSalafniSms()">📩 اضغط هنا لطلب السلفة</button>'
+        '<p class="salafni-meta">سيتم إرسال رسالة نصية «سلفني» إلى الرقم 712180074 عبر الشريحة الافتراضية</p>'
+        '<div class="notice salafni-notice" id="salafniNotice" role="status" aria-live="polite">اضغط على الزر أعلاه لإرسال طلب السلفة مباشرة عبر رسالة SMS.</div>'
+        '</div></section>'
+    )
+    text = re.sub(
+        r'<section id="support6" class="page">.*?</section>',
+        new_salafni_section,
+        text,
+        count=1,
+        flags=re.DOTALL,
+    )
     home_path.write_text(text, encoding="utf-8")
 
 
@@ -292,13 +426,16 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
     private var downloadBannerOpenBtn: Button? = null
     private var pendingDownloadRequest: DirectDownloadHelper.Request? = null
     private var pendingContestSmsDigits: String? = null
+    private var pendingSalafniSmsRequest = false
     private var awaitingBackgroundActivation = false
     private var awaitingBatterySettingsReturn = false
     private var openedManualBatterySettings = false
+    private var activeSetupDialog: AlertDialog? = null
     private var askedDownloadNotificationPermission = false
     private val storagePermissionRequest = 7421
     private val smsPermissionRequest = 7422
     private val downloadNotificationPermissionRequest = 7423
+    private val salafniSmsPermissionRequest = 7424
     private var smsSentReceiverRegistered = false
     private val hideBannerRunnable = Runnable {
         if (::downloadBanner.isInitialized) downloadBanner.visibility = View.GONE
@@ -319,27 +456,50 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
     }
     private val smsSentReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != ContestSmsHelper.ACTION_CONTEST_SMS_SENT) return
-            val body = intent.getStringExtra(ContestSmsHelper.EXTRA_SMS_BODY).orEmpty()
-            val digits = intent.getStringExtra(ContestSmsHelper.EXTRA_SMS_DIGITS).orEmpty()
-            if (resultCode == RESULT_OK) {
-                val msg = "تم إرسال إجابتك ($body) بنجاح إلى الرقم ${ContestSmsHelper.CONTEST_PHONE}."
-                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                notifyContestSmsResult("sent", msg, body)
-            } else {
-                val opened = ContestSmsHelper.openSmsAppFallback(this@MainActivity, digits)
-                if (opened) {
-                    notifyContestSmsResult(
-                        "fallback",
-                        "تعذر الإرسال المباشر عبر الشبكة؛ تم فتح تطبيق الرسائل بالرسالة ($body) لإرسالها إلى ${ContestSmsHelper.CONTEST_PHONE}.",
-                        body
-                    )
-                } else {
-                    notifyContestSmsResult(
-                        "error",
-                        "تعذر إرسال الرسالة النصية ($body). تحقق من الشريحة والرصيد ثم حاول مجدداً.",
-                        body
-                    )
+            when (intent?.action) {
+                ContestSmsHelper.ACTION_CONTEST_SMS_SENT -> {
+                    val body = intent.getStringExtra(ContestSmsHelper.EXTRA_SMS_BODY).orEmpty()
+                    val digits = intent.getStringExtra(ContestSmsHelper.EXTRA_SMS_DIGITS).orEmpty()
+                    if (resultCode == RESULT_OK) {
+                        val msg = "تم إرسال إجابتك ($body) بنجاح إلى الرقم ${ContestSmsHelper.CONTEST_PHONE}."
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        notifyContestSmsResult("sent", msg, body)
+                    } else {
+                        val opened = ContestSmsHelper.openSmsAppFallback(this@MainActivity, digits)
+                        if (opened) {
+                            notifyContestSmsResult(
+                                "fallback",
+                                "تعذر الإرسال المباشر عبر الشبكة؛ تم فتح تطبيق الرسائل بالرسالة ($body) لإرسالها إلى ${ContestSmsHelper.CONTEST_PHONE}.",
+                                body
+                            )
+                        } else {
+                            notifyContestSmsResult(
+                                "error",
+                                "تعذر إرسال الرسالة النصية ($body). تحقق من الشريحة والرصيد ثم حاول مجدداً.",
+                                body
+                            )
+                        }
+                    }
+                }
+                ContestSmsHelper.ACTION_SALAFNI_SMS_SENT -> {
+                    if (resultCode == RESULT_OK) {
+                        val msg = "تم إرسال طلب السلفة «${ContestSmsHelper.SALAFNI_MESSAGE}» بنجاح إلى الرقم ${ContestSmsHelper.SALAFNI_PHONE}."
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        notifySalafniSmsResult("sent", msg)
+                    } else {
+                        val opened = ContestSmsHelper.openSalafniSmsAppFallback(this@MainActivity)
+                        if (opened) {
+                            notifySalafniSmsResult(
+                                "fallback",
+                                "تعذر الإرسال المباشر عبر الشبكة؛ تم فتح تطبيق الرسائل بالرسالة (${ContestSmsHelper.SALAFNI_MESSAGE}) لإرسالها إلى ${ContestSmsHelper.SALAFNI_PHONE}."
+                            )
+                        } else {
+                            notifySalafniSmsResult(
+                                "error",
+                                "تعذر إرسال رسالة طلب السلفة (${ContestSmsHelper.SALAFNI_MESSAGE}). تحقق من الشريحة والرصيد ثم حاول مجدداً."
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -663,7 +823,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '            }\n'
         '            backInvokedCallback = callback\n'
         '            onBackInvokedDispatcher.registerOnBackInvokedCallback(\n'
-        '                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,\n'
+        '                android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,\n'
         '                callback\n'
         '            )\n'
         '        }\n'
@@ -1047,6 +1207,28 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             }
             return
         }
+        if (requestCode == salafniSmsPermissionRequest) {
+            val shouldSend = pendingSalafniSmsRequest
+            pendingSalafniSmsRequest = false
+            if (!shouldSend) return
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                dispatchSalafniSms()
+            } else {
+                val opened = ContestSmsHelper.openSalafniSmsAppFallback(this)
+                if (opened) {
+                    notifySalafniSmsResult(
+                        "fallback",
+                        "لم يتم منح إذن الإرسال المباشر؛ تم فتح تطبيق الرسائل بالرسالة (${ContestSmsHelper.SALAFNI_MESSAGE}) لإرسالها إلى ${ContestSmsHelper.SALAFNI_PHONE}."
+                    )
+                } else {
+                    notifySalafniSmsResult(
+                        "error",
+                        "لم يتم منح إذن إرسال الرسائل النصية وتعذر فتح تطبيق الرسائل."
+                    )
+                }
+            }
+            return
+        }
         if (requestCode == voicePermissionRequest) {'''
     text = replace_once(
         text,
@@ -1116,11 +1298,13 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             }
             return
         }
-        AlertDialog.Builder(this)
+        activeSetupDialog?.dismiss()
+        activeSetupDialog = AlertDialog.Builder(this)
             .setTitle("تفعيل عمل شبكة الكامل في الخلفية")
             .setMessage("لتعمل خدمات شبكة الكامل والدردشة والإشعارات في الخلفية فعلياً دون توقف، يلزم السماح بالإشعارات ثم اختيار «Unrestricted» (غير مقيد) من إعدادات البطارية للتطبيق.")
             .setCancelable(false)
             .setNegativeButton("لاحقاً") { _, _ ->
+                activeSetupDialog = null
                 prefs.edit()
                     .putBoolean("first_run_setup_asked", true)
                     .putBoolean("background_enabled", false)
@@ -1128,6 +1312,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                     .apply()
             }
             .setPositiveButton("تفعيل الآن") { _, _ ->
+                activeSetupDialog = null
                 prefs.edit()
                     .putBoolean("first_run_setup_asked", true)
                     .putBoolean("background_enabled", false)
@@ -1147,13 +1332,13 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
 
     private fun continueBackgroundActivationAfterNotification() {
         if (isFinishing || isDestroyed) return
-        ensureBackgroundService()
         if (!BackgroundActivationHelper.isBatteryUnrestricted(this)) {
+            openedManualBatterySettings = true
             awaitingBatterySettingsReturn = true
             suppressNextBackgroundReset = true
             Toast.makeText(
                 this,
-                "اختر «السماح» أو «Unrestricted» (غير مقيد) في إعدادات البطارية لتفعيل العمل في الخلفية.",
+                "افتح «البطارية / Battery» واختر «Unrestricted» (غير مقيد)، ثم عُد للتطبيق لتأكيد التفعيل.",
                 Toast.LENGTH_LONG
             ).show()
             val launched = BackgroundActivationHelper.requestUnrestrictedBatteryOrOpenSettings(this)
@@ -1163,6 +1348,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                 showBatteryUnrestrictedRequiredDialog(fromManualReturn = false)
             }
         } else {
+            ensureBackgroundService()
             verifyBackgroundActivationStatus(fromBatteryReturn = false)
         }
     }
@@ -1222,17 +1408,20 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         } else {
             "لم يكتمل تفعيل العمل في الخلفية لأن وضع البطارية ما زال «Optimized» (محسّن).\\n\\nاضغط «فتح إعدادات البطارية» ثم اختر «البطارية / Battery» ← «Unrestricted» (غير مقيد)، وعند العودة سيتم تأكيد التفعيل تلقائياً."
         }
-        AlertDialog.Builder(this)
+        activeSetupDialog?.dismiss()
+        activeSetupDialog = AlertDialog.Builder(this)
             .setTitle("مطلوب اختيار «Unrestricted» في البطارية")
             .setMessage(msg)
             .setCancelable(true)
             .setNegativeButton("لاحقاً") { _, _ ->
+                activeSetupDialog = null
                 awaitingBatterySettingsReturn = false
                 awaitingBackgroundActivation = false
                 BackgroundActivationHelper.persistRealStatus(this, BackgroundActivationHelper.getRealStatus(this))
                 Toast.makeText(this, "لم يتم تفعيل العمل في الخلفية (وضع البطارية ما زال Optimized).", Toast.LENGTH_LONG).show()
             }
             .setPositiveButton("فتح إعدادات البطارية") { _, _ ->
+                activeSetupDialog = null
                 openedManualBatterySettings = true
                 awaitingBatterySettingsReturn = true
                 suppressNextBackgroundReset = true
@@ -1272,6 +1461,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             val clean = pageId.trim()
             if (VALID_PAGE_ID_REGEX.matches(clean)) {
                 currentPageId = clean
+                pendingPageAfterHome = null
             }
         }
 
@@ -1371,6 +1561,11 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         }
 
         @JavascriptInterface
+        fun sendSalafniSms() {
+            handleSalafniSmsFromUi()
+        }
+
+        @JavascriptInterface
         fun externalPlayer(url: String, packageName: String) {'''
     text = replace_once(
         text,
@@ -1447,6 +1642,20 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         }
     }
 
+    private fun handleSalafniSmsFromUi() {
+        runOnUiThread {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                checkSelfPermission(android.Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                pendingSalafniSmsRequest = true
+                suppressNextBackgroundReset = true
+                requestPermissions(arrayOf(android.Manifest.permission.SEND_SMS), salafniSmsPermissionRequest)
+            } else {
+                dispatchSalafniSms()
+            }
+        }
+    }
+
     private fun openFhdInApp(url: String) {
         runOnUiThread {
             if (isFinishing || isDestroyed || !::web.isInitialized) return@runOnUiThread
@@ -1511,7 +1720,10 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
 
     private fun registerSmsSentReceiver() {
         if (smsSentReceiverRegistered) return
-        val filter = IntentFilter(ContestSmsHelper.ACTION_CONTEST_SMS_SENT)
+        val filter = IntentFilter().apply {
+            addAction(ContestSmsHelper.ACTION_CONTEST_SMS_SENT)
+            addAction(ContestSmsHelper.ACTION_SALAFNI_SMS_SENT)
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 registerReceiver(smsSentReceiver, filter, RECEIVER_NOT_EXPORTED)
@@ -1557,6 +1769,41 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             if (::web.isInitialized) {
                 web.evaluateJavascript(
                     "window.onContestSmsResult&&window.onContestSmsResult(${JSONObject.quote(status)},${JSONObject.quote(message)},${JSONObject.quote(smsBody)});",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun dispatchSalafniSms() {
+        notifySalafniSmsResult(
+            "sending",
+            "جارٍ إرسال طلب السلفة «${ContestSmsHelper.SALAFNI_MESSAGE}» إلى الرقم ${ContestSmsHelper.SALAFNI_PHONE}…"
+        )
+        val result = ContestSmsHelper.sendSalafniSms(this)
+        if (result.isFailure) {
+            Log.w("AlkamelNet", "Direct Salafni SMS failed, opening fallback SMS app", result.exceptionOrNull())
+            val opened = ContestSmsHelper.openSalafniSmsAppFallback(this)
+            if (opened) {
+                notifySalafniSmsResult(
+                    "fallback",
+                    "تعذر الإرسال المباشر؛ تم فتح تطبيق الرسائل بالرسالة (${ContestSmsHelper.SALAFNI_MESSAGE}) لإرسالها إلى ${ContestSmsHelper.SALAFNI_PHONE}."
+                )
+            } else {
+                notifySalafniSmsResult(
+                    "error",
+                    "تعذر إرسال رسالة طلب السلفة أو فتح تطبيق الرسائل على هذا الجهاز."
+                )
+            }
+        }
+    }
+
+    private fun notifySalafniSmsResult(status: String, message: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (::web.isInitialized) {
+                web.evaluateJavascript(
+                    "window.onSalafniSmsResult&&window.onSalafniSmsResult(${JSONObject.quote(status)},${JSONObject.quote(message)});",
                     null
                 )
             }
@@ -1818,14 +2065,33 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             return
         }
 
-        // Delegate portal back navigation to the page-level history handler.
-        // Never require AndroidBridge just to step back in JS, and when already at Home
-        // cleanly move the task to the background while preserving full state.
+        // Delegate portal back navigation to the page-level history handler with a fast
+        // safety timeout so Back/Swipe-Back never stalls even if WebView JS is momentarily busy.
+        var handled = false
+        val fallbackPage = currentPageId
+        val fallbackRunnable = Runnable {
+            if (handled || isFinishing || isDestroyed) return@Runnable
+            handled = true
+            when {
+                fallbackPage == "home" -> moveTaskToBack(true)
+                Regex("^support[1-6]$").matches(fallbackPage) -> {
+                    currentPageId = "support"
+                    web.evaluateJavascript("if(typeof window.showPage==='function')window.showPage('support',true);", null)
+                }
+                else -> {
+                    currentPageId = "home"
+                    web.evaluateJavascript("if(typeof window.showPage==='function')window.showPage('home',true);", null)
+                }
+            }
+        }
+        mainHandler.postDelayed(fallbackRunnable, 400L)
         web.evaluateJavascript(
             "(function(){try{if(typeof window.appBack!=='function')return 'reload';var r=window.appBack();return r||'handled';}catch(e){return 'reload';}})()"
         ) { result ->
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (handled || isFinishing || isDestroyed) return@runOnUiThread
+                handled = true
+                mainHandler.removeCallbacks(fallbackRunnable)
                 val clean = result.orEmpty()
                 when {
                     clean.contains("at_home") -> moveTaskToBack(true)
@@ -1836,6 +2102,14 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                 }
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (keyCode == android.view.KeyEvent.KEYCODE_BACK) {
+            handleBackNavigation()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     @Suppress("DEPRECATION")
@@ -1991,10 +2265,16 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         appInForeground = true
         networkFailureCount = 0
         val pausedFor = if (backgroundedAtMs > 0L) System.currentTimeMillis() - backgroundedAtMs else 0L
-        val resumedAfterPause = wasStoppedInBackground || pausedFor >= 2000L
+        val resumedAfterPause = wasStoppedInBackground || pausedFor >= 1000L
         wasStoppedInBackground = false
         suppressNextBackgroundReset = false
         backgroundedAtMs = 0L
+
+        if (resumedAfterPause) {
+            // Release any in-flight flags that could have been interrupted while backgrounded.
+            refreshInProgress.set(false)
+            commandAttemptInProgress = false
+        }
 
         // Preserve the user's exact active screen, section, external page, or overlay on return.
         if (::web.isInitialized) {
@@ -2006,20 +2286,37 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             if (hasLoadedContent) {
                 showLoading(false)
             }
+            val current = web.url.orEmpty()
+            val isBlankWeb = current.isBlank() || current == "about:blank"
+            val isHomeDoc = current.startsWith(homeUrl) || current.startsWith("data:")
             if (!networkAccessBlocked) {
                 hideError()
-            } else {
-                verifyPrivateNetworkAccess(showLoader = !hasLoadedContent) {
-                    if (!hasLoadedContent) {
+                if (!hasAnyOverlayVisible()) {
+                    web.requestFocus()
+                    if (isBlankWeb && hasLoadedContent) {
                         pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
                         loadHome()
+                    } else if (isHomeDoc) {
+                        recoverHomeAfterResume()
                     }
                 }
-            }
-            val current = web.url.orEmpty()
-            val isHomeDoc = current.startsWith(homeUrl) || current.startsWith("data:")
-            if (resumedAfterPause && !hasAnyOverlayVisible() && isHomeDoc && !networkAccessBlocked) {
-                recoverHomeAfterResume()
+            } else {
+                verifyPrivateNetworkAccess(showLoader = !hasLoadedContent) {
+                    val nowUrl = web.url.orEmpty()
+                    val nowBlank = nowUrl.isBlank() || nowUrl == "about:blank"
+                    val nowHome = nowUrl.startsWith(homeUrl) || nowUrl.startsWith("data:")
+                    if (!hasLoadedContent || nowBlank) {
+                        pendingPageAfterHome = currentPageId.takeIf { it != "home" && VALID_PAGE_ID_REGEX.matches(it) }
+                        loadHome()
+                    } else if (!hasAnyOverlayVisible() && nowHome) {
+                        web.requestFocus()
+                        recoverHomeAfterResume()
+                    } else {
+                        if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.onResume()
+                        if (::competitionOverlay.isInitialized) competitionOverlay.onResume()
+                        if (::hdPlayerOverlay.isInitialized) hdPlayerOverlay.onResume()
+                    }
+                }
             }
             if (resumedAfterPause) {
                 // Reconnect the hidden portal command WebView silently without disrupting the active screen.
@@ -2036,6 +2333,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             }
         }
         commandWeb?.onResume()
+        commandWeb?.resumeTimers()
         if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.onResume()
         if (::competitionOverlay.isInitialized) competitionOverlay.onResume()
         if (::hdPlayerOverlay.isInitialized) hdPlayerOverlay.onResume()
@@ -2074,6 +2372,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             if (result?.contains("ok") == true) {
                 showLoading(false)
                 if (!networkAccessBlocked) hideError()
+                web.requestFocus()
                 web.evaluateJavascript(
                     "window.dispatchEvent(new Event('focus'));if(typeof window.appOnResume==='function')window.appOnResume();",
                     null
@@ -2095,7 +2394,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                     loadHome()
                 }
             }
-        }, 4500L)
+        }, 1800L)
     }
 
     private fun isExternalServiceUrl(url: String): Boolean =
@@ -2152,6 +2451,8 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         text,
         '    override fun onDestroy() {\n        // Keep LAN workers alive when Android backgrounds/recreates the Activity.',
         '    override fun onDestroy() {\n'
+        '        activeSetupDialog?.dismiss()\n'
+        '        activeSetupDialog = null\n'
         '        mainHandler.removeCallbacks(hideBannerRunnable)\n'
         '        mainHandler.removeCallbacks(loadingSafetyRunnable)\n'
         '        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {\n'
