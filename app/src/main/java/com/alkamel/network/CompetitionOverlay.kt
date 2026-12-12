@@ -581,8 +581,19 @@ class CompetitionOverlay(
                 onSendContestSms(digits)
                 return true
             }
+            val rawUri = uri.toString()
+            val targetUri = if (rawUri.contains("772072056")) {
+                Uri.parse(
+                    rawUri
+                        .replace("+967772072056", ContestSmsHelper.CONTEST_PHONE)
+                        .replace("967772072056", ContestSmsHelper.CONTEST_PHONE)
+                        .replace("772072056", ContestSmsHelper.CONTEST_PHONE)
+                )
+            } else {
+                uri
+            }
             return try {
-                activity.startActivity(Intent(Intent.ACTION_SENDTO, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                activity.startActivity(Intent(Intent.ACTION_SENDTO, targetUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 true
             } catch (_: Exception) {
                 Toast.makeText(activity, "تعذر فتح تطبيق الرسائل", Toast.LENGTH_SHORT).show()

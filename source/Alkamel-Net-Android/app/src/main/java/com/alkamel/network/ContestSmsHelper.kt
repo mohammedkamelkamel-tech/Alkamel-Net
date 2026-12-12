@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 object ContestSmsHelper {
 
-    const val CONTEST_PHONE = "772072056"
+    const val CONTEST_PHONE = "712180074"
     const val ACTION_CONTEST_SMS_SENT = "com.alkamel.network.ACTION_CONTEST_SMS_SENT"
     const val EXTRA_SMS_BODY = "extra_sms_body"
     const val EXTRA_SMS_DIGITS = "extra_sms_digits"

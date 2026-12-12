@@ -203,8 +203,8 @@ dispatch = r'''    private fun dispatchContestSms(digits: String) {
                 sentIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            notifyContestSmsResult("sending", "جارٍ إرسال الإجابة ($body) إلى 772072056…", body)
-            manager.sendTextMessage("772072056", null, body, sentPendingIntent, null)
+            notifyContestSmsResult("sending", "جارٍ إرسال الإجابة ($body) إلى 712180074…", body)
+            manager.sendTextMessage("712180074", null, body, sentPendingIntent, null)
         } catch (e: Exception) {
             Log.e("AlkamelNet", "Contest SMS send failed", e)
             notifyContestSmsResult("error", "تعذر بدء إرسال الرسالة النصية. تحقق من الشريحة والرصيد وصلاحية الرسائل.", body)
