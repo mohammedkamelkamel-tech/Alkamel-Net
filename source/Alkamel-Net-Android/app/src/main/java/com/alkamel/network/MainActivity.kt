@@ -129,6 +129,9 @@ class MainActivity : Activity() {
     @Volatile private var currentPageId: String = "home"
     @Volatile private var lastLoadedWebUrl: String = ""
     @Volatile private var hasLoadedContent: Boolean = false
+    @Volatile private var homeLoadGeneration: Int = 0
+    @Volatile private var homeAssetUrlFallbackTried: Boolean = false
+    private var pendingHomeEmptyCheckRunnable: Runnable? = null
     @Volatile private var bridgeAttached: Boolean = false
     @Volatile private var bridgeRecoveryAttempted: Boolean = false
     private var backInvokedCallback: android.window.OnBackInvokedCallback? = null
@@ -427,8 +430,13 @@ class MainActivity : Activity() {
                             bridgeAttached = false
                         }
                     }
-                    // Avoid flashing the full-screen loader for quick local or LAN page transitions.
-                    if (urlIsLocal(url) || url?.startsWith("data:") == true || url?.startsWith("http://30.") == true || url?.startsWith("http://10.") == true) {
+                    // Keep the initial startup loader visible until the home document paints;
+                    // avoid flashing the full-screen loader on subsequent local or LAN transitions.
+                    val isLocalHome = urlIsLocal(url) || url?.startsWith("data:") == true
+                    if (isLocalHome) {
+                        hideError()
+                        if (hasLoadedContent) showLoading(false) else showLoading(true)
+                    } else if (url?.startsWith("http://30.") == true || url?.startsWith("http://10.") == true) {
                         showLoading(false)
                     } else if (!hasLoadedContent) {
                         showLoading(true)
@@ -438,15 +446,16 @@ class MainActivity : Activity() {
 
                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                     super.onPageCommitVisible(view, url)
-                    hasLoadedContent = true
-                    showLoading(false)
                     hideError()
+                    val isHomeDoc = url == homeUrl || url?.startsWith(homeUrl) == true || url?.startsWith("data:") == true
+                    if (!isHomeDoc) {
+                        hasLoadedContent = true
+                    }
+                    showLoading(false)
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    hasLoadedContent = true
-                    showLoading(false)
                     if (!url.isNullOrBlank() && url != "about:blank") {
                         lastLoadedWebUrl = url
                     }
@@ -459,22 +468,16 @@ class MainActivity : Activity() {
                             currentPageId = returnPage
                             view?.evaluateJavascript("if(typeof showPage==='function')showPage('$returnPage');", null)
                         }
-                        view?.evaluateJavascript(
-                            "(function(){return (document.documentElement&&document.body&&document.body.innerText.length>0)?(typeof window.AndroidBridge==='object'?'ok':'no-bridge'):'empty';})()"
-                        ) { value ->
-                            val clean = value.orEmpty()
-                            if (clean.contains("empty")) {
-                                loadHomeFallback("الصفحة الرئيسية فارغة")
-                            } else if (clean.contains("no-bridge") && !bridgeRecoveryAttempted) {
-                                bridgeRecoveryAttempted = true
-                                pendingPageAfterHome = returnPage ?: currentPageId.takeIf { it != "home" }
-                                runOnUiThread {
-                                    if (!isFinishing && !isDestroyed) loadHome()
-                                }
-                            } else if (clean.contains("ok")) {
-                                bridgeRecoveryAttempted = false
-                            }
-                        }
+                        verifyHomeDocumentReady(
+                            view = view,
+                            generation = homeLoadGeneration,
+                            attempt = 0,
+                            returnPage = returnPage
+                        )
+                    } else {
+                        hasLoadedContent = true
+                        hideError()
+                        showLoading(false)
                     }
                 }
 
@@ -615,6 +618,9 @@ class MainActivity : Activity() {
         // Initialize the hidden portal WebView only when a subscriber changes a setting.
         // Avoid loading a second k.com page during normal app startup.
 
+        val openCompetitionFromNotice =
+            intent?.getBooleanExtra(CompetitionNotificationManager.EXTRA_OPEN_COMPETITION, false) == true
+
         // Preserve active screen, section, external page, or overlay across recreation.
         if (savedInstanceState != null) {
             val savedPage = savedInstanceState.getString(STATE_ACTIVE_PAGE)
@@ -641,6 +647,7 @@ class MainActivity : Activity() {
                     loadHome()
                 }
                 when {
+                    openCompetitionFromNotice -> handleCompetitionNotificationIntent(intent)
                     savedHdOpen -> {
                         if (savedHdMulti) hdPlayerOverlay.openMainLive(savedHdChannel, savedHdVolume)
                         else hdPlayerOverlay.open(HdPlayerOverlay.HD_STREAM_URL, savedHdVolume)
@@ -653,15 +660,50 @@ class MainActivity : Activity() {
                         savedCardUrl.ifBlank { CardPurchaseOverlay.CARD_PURCHASE_URL }
                     )
                 }
+                io.execute {
+                    runCatching {
+                        CompetitionNotificationManager.syncAndCheckNotifications(applicationContext, forceFetch = true)
+                    }
+                }
             }
         } else {
-            verifyPrivateNetworkAccess(showLoader = true) { loadHome() }
+            verifyPrivateNetworkAccess(showLoader = true) {
+                loadHome()
+                if (openCompetitionFromNotice) {
+                    handleCompetitionNotificationIntent(intent)
+                }
+                io.execute {
+                    runCatching {
+                        CompetitionNotificationManager.syncAndCheckNotifications(applicationContext, forceFetch = true)
+                    }
+                }
+            }
         }
+    }
+
+    private fun handleCompetitionNotificationIntent(targetIntent: Intent?): Boolean {
+        if (targetIntent?.getBooleanExtra(CompetitionNotificationManager.EXTRA_OPEN_COMPETITION, false) != true) {
+            return false
+        }
+        targetIntent.removeExtra(CompetitionNotificationManager.EXTRA_OPEN_COMPETITION)
+        if (::competitionOverlay.isInitialized) {
+            closeAllOverlays(except = "competition")
+            competitionOverlay.open(CompetitionOverlay.COMPETITION_URL)
+            return true
+        }
+        return false
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        if (intent != null) setIntent(intent)
+        if (intent != null) {
+            setIntent(intent)
+            if (intent.getBooleanExtra(CompetitionNotificationManager.EXTRA_OPEN_COMPETITION, false)) {
+                verifyPrivateNetworkAccess(showLoader = false) {
+                    handleCompetitionNotificationIntent(intent)
+                }
+            }
+        }
     }
 
 
@@ -1666,7 +1708,86 @@ class MainActivity : Activity() {
             uri.path.equals("/competition.html", ignoreCase = true)
     }
 
+    private fun cancelPendingHomeEmptyCheck() {
+        pendingHomeEmptyCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingHomeEmptyCheckRunnable = null
+    }
+
+    private fun verifyHomeDocumentReady(
+        view: WebView?,
+        generation: Int,
+        attempt: Int,
+        returnPage: String?
+    ) {
+        if (view == null || isFinishing || isDestroyed || generation != homeLoadGeneration) return
+        view.evaluateJavascript(
+            "(function(){try{var r=document.documentElement,b=document.body;var ok=!!(r&&b&&(document.querySelector('.page')||b.children.length>0||(b.textContent&&b.textContent.trim().length>0)||(b.innerText&&b.innerText.trim().length>0)));if(!ok)return 'empty';return typeof window.AndroidBridge==='object'?'ok':'no-bridge';}catch(e){return 'empty';}})()"
+        ) { value ->
+            if (isFinishing || isDestroyed || generation != homeLoadGeneration) return@evaluateJavascript
+            val clean = value.orEmpty()
+            when {
+                clean.contains("ok") -> {
+                    cancelPendingHomeEmptyCheck()
+                    hasLoadedContent = true
+                    bridgeRecoveryAttempted = false
+                    hideError()
+                    showLoading(false)
+                }
+                clean.contains("no-bridge") && !bridgeRecoveryAttempted -> {
+                    cancelPendingHomeEmptyCheck()
+                    bridgeRecoveryAttempted = true
+                    pendingPageAfterHome = returnPage ?: currentPageId.takeIf { it != "home" }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) loadHome()
+                    }
+                }
+                clean.contains("empty") || clean == "null" || clean.isBlank() -> {
+                    val retryDelaysMs = longArrayOf(250L, 400L, 600L, 800L, 1000L, 1000L)
+                    if (attempt < retryDelaysMs.size) {
+                        hideError()
+                        if (!hasLoadedContent) showLoading(true)
+                        if (attempt == 3 && !homeAssetUrlFallbackTried) {
+                            homeAssetUrlFallbackTried = true
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed && generation == homeLoadGeneration && !hasLoadedContent) {
+                                    Log.w("AlkamelNet", "Initial home DOM still settling; trying asset URL silently")
+                                    if (!bridgeAttached) {
+                                        web.addJavascriptInterface(Bridge(), "AndroidBridge")
+                                        bridgeAttached = true
+                                    }
+                                    web.loadUrl(homeUrl)
+                                }
+                            }
+                        }
+                        cancelPendingHomeEmptyCheck()
+                        val nextCheck = Runnable {
+                            verifyHomeDocumentReady(view, generation, attempt + 1, returnPage)
+                        }
+                        pendingHomeEmptyCheckRunnable = nextCheck
+                        mainHandler.postDelayed(nextCheck, retryDelaysMs[attempt])
+                    } else if (!hasLoadedContent) {
+                        loadHomeFallback("الصفحة الرئيسية فارغة")
+                    } else {
+                        hideError()
+                        showLoading(false)
+                    }
+                }
+                else -> {
+                    cancelPendingHomeEmptyCheck()
+                    hasLoadedContent = true
+                    hideError()
+                    showLoading(false)
+                }
+            }
+        }
+    }
+
     private fun loadHomeFallback(reason: String) {
+        if (hasLoadedContent) {
+            hideError()
+            showLoading(false)
+            return
+        }
         if (localFallbackAttempted || isFinishing) {
             showLoading(false)
             showError("تعذر تشغيل واجهة التطبيق. $reason")
@@ -1792,19 +1913,25 @@ class MainActivity : Activity() {
             val reachable = isPrivateNetworkReachable()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                if (showLoader) showLoading(false)
                 if (reachable) {
                     networkAccessBlocked = false
                     networkFailureCount = 0
                     networkSuccessCount = 0
                     hideError()
-                    onAllowed?.invoke()
+                    if (onAllowed != null) {
+                        onAllowed.invoke()
+                    } else if (showLoader) {
+                        showLoading(false)
+                    }
                 } else if (!hasLoadedContent) {
+                    if (showLoader) showLoading(false)
                     networkAccessBlocked = true
                     if (!BackgroundActivationHelper.isForcedBackgroundEnabled(this)) {
                         stopService(Intent(this, ChatKeepAliveService::class.java).setAction(ChatKeepAliveService.ACTION_STOP))
                     }
                     showError("هذا التطبيق مخصص لمشتركي شبكة الكامل. اتصل بشبكة الكامل ثم أعد المحاولة.")
+                } else if (showLoader) {
+                    showLoading(false)
                 }
             }
         }
@@ -1812,6 +1939,9 @@ class MainActivity : Activity() {
 
     private fun loadHome() {
         try {
+            homeLoadGeneration++
+            homeAssetUrlFallbackTried = false
+            cancelPendingHomeEmptyCheck()
             showErrorHidden()
             if (!hasLoadedContent) showLoading(true) else showLoading(false)
             // Load the bundled HTML directly as the primary route. This avoids
@@ -3184,6 +3314,11 @@ class MainActivity : Activity() {
             requestNotificationsOnResume = false
             requestNotificationPermission()
         }
+        io.execute {
+            runCatching {
+                CompetitionNotificationManager.syncAndCheckNotifications(applicationContext, forceFetch = false)
+            }
+        }
     }
 
     /**
@@ -3280,6 +3415,7 @@ class MainActivity : Activity() {
         activeSetupDialog = null
         mainHandler.removeCallbacks(hideBannerRunnable)
         mainHandler.removeCallbacks(loadingSafetyRunnable)
+        cancelPendingHomeEmptyCheck()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             backInvokedCallback?.let {
                 runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }

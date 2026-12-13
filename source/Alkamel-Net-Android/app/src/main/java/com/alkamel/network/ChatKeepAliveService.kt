@@ -17,8 +17,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class ChatKeepAliveService : Service() {
-    private val adsChecker = Executors.newSingleThreadScheduledExecutor()
+    private val adsChecker = Executors.newScheduledThreadPool(2)
     @Volatile private var adsCheckStarted = false
+    @Volatile private var competitionCheckStarted = false
     @Volatile private var networkFailureCount = 0
     @Volatile private var stoppedExplicitly = false
 
@@ -60,6 +61,7 @@ class ChatKeepAliveService : Service() {
         }
         startAdsUpdateMonitor()
         startPrivateNetworkMonitor()
+        startCompetitionMonitor()
     }
 
     private fun startPrivateNetworkMonitor() {
@@ -115,6 +117,18 @@ class ChatKeepAliveService : Service() {
         adsChecker.scheduleWithFixedDelay({
             try { checkForNewAds() } catch (e: Exception) { Log.w("AlkamelNet", "Advertisement update check failed", e) }
         }, 30, 300, TimeUnit.SECONDS)
+    }
+
+    private fun startCompetitionMonitor() {
+        if (competitionCheckStarted) return
+        competitionCheckStarted = true
+        adsChecker.scheduleWithFixedDelay({
+            try {
+                CompetitionNotificationManager.syncAndCheckNotifications(this)
+            } catch (e: Exception) {
+                Log.w("AlkamelNet", "Competition notification check failed", e)
+            }
+        }, 10, 20, TimeUnit.SECONDS)
     }
 
     private fun checkForNewAds() {

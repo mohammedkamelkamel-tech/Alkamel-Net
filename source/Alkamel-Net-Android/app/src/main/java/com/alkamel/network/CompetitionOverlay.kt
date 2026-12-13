@@ -37,6 +37,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 class CompetitionOverlay(
     private val activity: Activity,
@@ -66,6 +67,7 @@ class CompetitionOverlay(
     private var competitionWeb: WebView? = null
     private var lastLoadedUrl: String = COMPETITION_URL
     private var hadMainFrameError = false
+    private val scheduleSyncExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hideLoadingTimeout = Runnable {
         loadingOverlay.visibility = View.GONE
@@ -82,6 +84,19 @@ class CompetitionOverlay(
                     return@runOnUiThread
                 }
                 onSendContestSms(digits)
+            }
+        }
+
+        @JavascriptInterface
+        fun syncCompetitionSchedule(scheduleJson: String) {
+            if (scheduleJson.isBlank()) return
+            val appCtx = activity.applicationContext
+            scheduleSyncExecutor.execute {
+                runCatching {
+                    CompetitionNotificationManager.ingestScheduleFromWeb(appCtx, scheduleJson)
+                }.onFailure {
+                    Log.w("AlkamelNet", "Unable to sync competition schedule from page", it)
+                }
             }
         }
 
@@ -347,6 +362,7 @@ class CompetitionOverlay(
 
     fun destroy() {
         mainHandler.removeCallbacks(hideLoadingTimeout)
+        runCatching { scheduleSyncExecutor.shutdownNow() }
         competitionWeb?.apply {
             removeJavascriptInterface("AndroidBridge")
             stopLoading()
@@ -532,6 +548,9 @@ class CompetitionOverlay(
                         } else {
                             "مسابقة الشبكة"
                         }
+                        if (isLiveCompetitionUrl(url)) {
+                            syncDynamicScheduleFromPage(view)
+                        }
                     }
                 }
 
@@ -564,6 +583,53 @@ class CompetitionOverlay(
         }
         competitionWeb = wv
         webContainer.addView(wv, 0, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun syncDynamicScheduleFromPage(view: WebView?) {
+        // Strictly read-only inspection of dynamic schedules declared in competition.html;
+        // never alters localStorage, timers, daily lock state, or DOM elements.
+        val probeJs = """
+            (function(){
+              try{
+                if(!window.AndroidBridge||typeof window.AndroidBridge.syncCompetitionSchedule!=='function')return;
+                var candidates=['competitionSchedule','contestSchedule','questionSchedule','dailyQuestions','questions','QUESTIONS','schedule','SCHEDULE','rounds','ROUNDS','slots','SLOTS'];
+                for(var i=0;i<candidates.length;i++){
+                  var v=window[candidates[i]];
+                  if(Array.isArray(v)&&v.length>0){
+                    window.AndroidBridge.syncCompetitionSchedule(JSON.stringify(v));
+                    return;
+                  }
+                  if(v&&typeof v==='object'&&(Array.isArray(v.questions)||Array.isArray(v.schedule)||Array.isArray(v.slots)||Array.isArray(v.rounds))){
+                    window.AndroidBridge.syncCompetitionSchedule(JSON.stringify(v));
+                    return;
+                  }
+                }
+                var els=document.querySelectorAll('[data-start-time],[data-starttime],[data-time],[data-start-hour],[data-hour]');
+                if(els&&els.length>0){
+                  var list=[];
+                  for(var j=0;j<els.length;j++){
+                    var el=els[j];
+                    list.push({
+                      id:el.getAttribute('data-question-id')||el.getAttribute('data-id')||el.id||('q'+(j+1)),
+                      title:el.getAttribute('data-title')||el.getAttribute('data-label')||('السؤال '+(j+1)),
+                      startTime:el.getAttribute('data-start-time')||el.getAttribute('data-starttime')||el.getAttribute('data-time')||'',
+                      startHour:el.getAttribute('data-start-hour')||el.getAttribute('data-hour')||'',
+                      startMinute:el.getAttribute('data-start-minute')||el.getAttribute('data-minute')||'',
+                      date:el.getAttribute('data-date')||''
+                    });
+                  }
+                  window.AndroidBridge.syncCompetitionSchedule(JSON.stringify(list));
+                }
+              }catch(_e){}
+            })();
+        """.trimIndent()
+        runCatching { view?.evaluateJavascript(probeJs, null) }
+        val appCtx = activity.applicationContext
+        scheduleSyncExecutor.execute {
+            runCatching {
+                CompetitionNotificationManager.syncAndCheckNotifications(appCtx, forceFetch = true)
+            }
+        }
     }
 
     private fun handleNavigationUri(uri: Uri): Boolean {
