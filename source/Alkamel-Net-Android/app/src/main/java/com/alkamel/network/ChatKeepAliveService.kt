@@ -158,7 +158,10 @@ class ChatKeepAliveService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
             )
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, EVENTS_CHANNEL_ID) else {
-                @Suppress("DEPRECATION") Notification.Builder(this)
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+                    .setPriority(Notification.PRIORITY_HIGH)
+                    .setDefaults(Notification.DEFAULT_ALL)
             }
             val notification = builder.setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setContentTitle("إعلان جديد في شبكة الكامل")

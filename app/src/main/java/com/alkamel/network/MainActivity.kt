@@ -131,7 +131,7 @@ class MainActivity : Activity() {
     private var pendingHomeEmptyCheckRunnable: Runnable? = null
     @Volatile private var bridgeAttached: Boolean = false
     @Volatile private var bridgeRecoveryAttempted: Boolean = false
-    private var backInvokedCallback: android.window.OnBackInvokedCallback? = null
+    private var backInvokedCallback: Any? = null
     private val loadingSafetyRunnable = Runnable {
         if (::loading.isInitialized) loading.visibility = View.GONE
     }
@@ -546,14 +546,7 @@ class MainActivity : Activity() {
         downloadBanner.visibility = View.GONE
         setContentView(root)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val callback = android.window.OnBackInvokedCallback {
-                handleBackNavigation()
-            }
-            backInvokedCallback = callback
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,
-                callback
-            )
+            registerPredictiveBackCallback()
         }
         registerSmsSentReceiver()
         createEventNotificationChannel()
@@ -909,7 +902,10 @@ class MainActivity : Activity() {
             PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
         )
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, notificationChannelId) else {
-            @Suppress("DEPRECATION") Notification.Builder(this)
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .setDefaults(Notification.DEFAULT_ALL)
         }
         val notification = builder.setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(title).setContentText(message.take(180))
@@ -3162,10 +3158,7 @@ class MainActivity : Activity() {
         mainHandler.removeCallbacks(loadingSafetyRunnable)
         cancelPendingHomeEmptyCheck()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            backInvokedCallback?.let {
-                runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
-            }
-            backInvokedCallback = null
+            unregisterPredictiveBackCallback()
         }
         if (smsSentReceiverRegistered) {
             runCatching { unregisterReceiver(smsSentReceiver) }
@@ -3196,5 +3189,25 @@ class MainActivity : Activity() {
         commandWeb?.apply { stopLoading(); loadUrl("about:blank"); destroy() }
         commandWeb = null
         super.onDestroy()
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.TIRAMISU)
+    private fun registerPredictiveBackCallback() {
+        val callback = android.window.OnBackInvokedCallback {
+            handleBackNavigation()
+        }
+        backInvokedCallback = callback
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,
+            callback
+        )
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.TIRAMISU)
+    private fun unregisterPredictiveBackCallback() {
+        (backInvokedCallback as? android.window.OnBackInvokedCallback)?.let {
+            runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+        }
+        backInvokedCallback = null
     }
 }

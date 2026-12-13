@@ -364,7 +364,7 @@ jobs:
           AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           BADGING="$("$AAPT" dump badging "$APK")"
-          printf '%s\n' "$BADGING" | grep -E "^(package:|application-label:|application-icon-)"
+          printf '%s\n' "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|application-label:|application-icon-)"
           python3 - "$PROJECT_DIR/app/build.gradle.kts" "$BADGING" <<'PY'
           import pathlib, re, sys
           gradle = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -382,7 +382,10 @@ jobs:
               raise SystemExit(
                   f"FAIL - APK version {pkg_match.group(3)} ({pkg_match.group(2)}) differs from source {name.group(1)} ({code.group(1)})"
               )
-          print(f"PASS - APK identity matches fixed package & version: {pkg_match.group(1)} v{name.group(1)} ({code.group(1)})")
+          sdk_match = re.search(r"^sdkVersion:'(\d+)'", badging, re.M)
+          if not sdk_match or sdk_match.group(1) != "24":
+              raise SystemExit(f"FAIL - expected APK minSdkVersion=24 (Android 7.0+), found {sdk_match.group(1) if sdk_match else '<missing>'}")
+          print(f"PASS - APK identity matches fixed package, minSdk=24 & version: {pkg_match.group(1)} v{name.group(1)} ({code.group(1)})")
           PY
           python3 - "$APKSIGNER" "$APK" "$KEYSTORE_PATH" "$KEY_ALIAS" <<'PY'
           import hashlib, os, re, subprocess, sys

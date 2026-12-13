@@ -1113,7 +1113,9 @@ object CompetitionNotificationManager {
             Notification.Builder(context, COMPETITION_CHANNEL_ID)
         } else {
             @Suppress("DEPRECATION")
-            Notification.Builder(context).setPriority(Notification.PRIORITY_HIGH)
+            Notification.Builder(context)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .setDefaults(Notification.DEFAULT_ALL)
         }
         val notification = builder
             .setSmallIcon(android.R.drawable.stat_notify_chat)

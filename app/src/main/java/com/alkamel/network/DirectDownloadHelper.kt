@@ -239,6 +239,7 @@ class DirectDownloadHelper(
         }
     }
 
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
     private fun saveViaMediaStore(
         input: InputStream,
         fileName: String,

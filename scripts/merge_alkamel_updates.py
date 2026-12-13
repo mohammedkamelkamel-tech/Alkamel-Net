@@ -19,6 +19,7 @@ def copy_support_files(src_main: pathlib.Path, dst_main: pathlib.Path) -> None:
         "java/com/alkamel/network/ContestSmsHelper.kt",
         "java/com/alkamel/network/ChatKeepAliveService.kt",
         "java/com/alkamel/network/BackgroundActivationHelper.kt",
+        "java/com/alkamel/network/AppBlockVpnService.kt",
         "java/com/alkamel/network/BackgroundKeepAliveReceiver.kt",
         "res/xml/network_security_config.xml",
         "res/xml/file_paths.xml",
@@ -351,8 +352,25 @@ def patch_gradle(gradle_path: pathlib.Path) -> None:
                 count=1,
             )
 
-    # 5. Ensure Media3 ExoPlayer dependencies are present
+    # 5. Enforce minSdk = 24 (Android 7.0+) and enable coreLibraryDesugaring
+    text = re.sub(r'(?m)^(\s*minSdk\s*=\s*)\d+', r'\g<1>24', text)
+    if "isCoreLibraryDesugaringEnabled" not in text:
+        if "    compileOptions {" in text:
+            text = text.replace(
+                "    compileOptions {",
+                "    compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
+                1,
+            )
+        elif "compileOptions {" in text:
+            text = text.replace(
+                "compileOptions {",
+                "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
+                1,
+            )
+
+    # 5b. Ensure coreLibraryDesugaring and Media3 ExoPlayer dependencies are present
     deps = (
+        '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")',
         '    implementation("androidx.media3:media3-exoplayer:1.5.1")',
         '    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")',
     )
@@ -629,7 +647,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
     private var pendingHomeEmptyCheckRunnable: Runnable? = null
     @Volatile private var bridgeAttached: Boolean = false
     @Volatile private var bridgeRecoveryAttempted: Boolean = false
-    private var backInvokedCallback: android.window.OnBackInvokedCallback? = null
+    private var backInvokedCallback: Any? = null
     @Volatile private var wasStoppedInBackground: Boolean = false
     @Volatile private var suppressNextBackgroundReset: Boolean = false
     private val loadingSafetyRunnable = Runnable {
@@ -1039,14 +1057,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '        downloadBanner.visibility = View.GONE\n'
         '        setContentView(root)\n'
         '        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {\n'
-        '            val callback = android.window.OnBackInvokedCallback {\n'
-        '                handleBackNavigation()\n'
-        '            }\n'
-        '            backInvokedCallback = callback\n'
-        '            onBackInvokedDispatcher.registerOnBackInvokedCallback(\n'
-        '                android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,\n'
-        '                callback\n'
-        '            )\n'
+        '            registerPredictiveBackCallback()\n'
         '        }\n'
         '        registerSmsSentReceiver()\n'
         '        CompetitionNotificationManager.ensureNotificationChannel(this)',
@@ -2844,10 +2855,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '        mainHandler.removeCallbacks(loadingSafetyRunnable)\n'
         '        cancelPendingHomeEmptyCheck()\n'
         '        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {\n'
-        '            backInvokedCallback?.let {\n'
-        '                runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }\n'
-        '            }\n'
-        '            backInvokedCallback = null\n'
+        '            unregisterPredictiveBackCallback()\n'
         '        }\n'
         '        if (smsSentReceiverRegistered) {\n'
         '            runCatching { unregisterReceiver(smsSentReceiver) }\n'
@@ -2870,6 +2878,38 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '        if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.destroy()\n'
         '        if (::web.isInitialized) {\n            web.removeJavascriptInterface("AndroidBridge")\n            bridgeAttached = false',
         "onDestroy overlays",
+    )
+    if '@Suppress("DEPRECATION") Notification.Builder(this)' in text:
+        text = text.replace(
+            '@Suppress("DEPRECATION") Notification.Builder(this)',
+            '@Suppress("DEPRECATION")\n            Notification.Builder(this)\n                .setPriority(Notification.PRIORITY_HIGH)\n                .setDefaults(Notification.DEFAULT_ALL)',
+            1,
+        )
+    text = replace_once(
+        text,
+        '        super.onDestroy()\n    }\n}',
+        '        super.onDestroy()\n'
+        '    }\n\n'
+        '    @android.annotation.TargetApi(Build.VERSION_CODES.TIRAMISU)\n'
+        '    private fun registerPredictiveBackCallback() {\n'
+        '        val callback = android.window.OnBackInvokedCallback {\n'
+        '            handleBackNavigation()\n'
+        '        }\n'
+        '        backInvokedCallback = callback\n'
+        '        onBackInvokedDispatcher.registerOnBackInvokedCallback(\n'
+        '            android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,\n'
+        '            callback\n'
+        '        )\n'
+        '    }\n\n'
+        '    @android.annotation.TargetApi(Build.VERSION_CODES.TIRAMISU)\n'
+        '    private fun unregisterPredictiveBackCallback() {\n'
+        '        (backInvokedCallback as? android.window.OnBackInvokedCallback)?.let {\n'
+        '            runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }\n'
+        '        }\n'
+        '        backInvokedCallback = null\n'
+        '    }\n'
+        '}',
+        "onDestroy predictive back helpers",
     )
 
     kt_path.write_text(text, encoding="utf-8")

@@ -44,8 +44,10 @@ class AppBlockVpnService : VpnService() {
                 .setMtu(1500)
                 .addAddress("10.111.0.1", 32)
                 .addRoute("0.0.0.0", 0)
-            builder.addAddress("fd00:1111::1", 128)
-            builder.addRoute("::", 0)
+            runCatching {
+                builder.addAddress("fd00:1111::1", 128)
+                builder.addRoute("::", 0)
+            }
 
             var added = 0
             packages.distinct().forEach { packageName ->
