@@ -101,6 +101,19 @@ class CompetitionOverlay(
         }
 
         @JavascriptInterface
+        fun syncCompetitionPageContent(htmlOrText: String) {
+            if (htmlOrText.isBlank()) return
+            val appCtx = activity.applicationContext
+            scheduleSyncExecutor.execute {
+                runCatching {
+                    CompetitionNotificationManager.ingestRenderedPageFromWeb(appCtx, htmlOrText)
+                }.onFailure {
+                    Log.w("AlkamelNet", "Unable to sync rendered competition page content", it)
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun closeCompetition() {
             activity.runOnUiThread { close() }
         }
@@ -586,44 +599,64 @@ class CompetitionOverlay(
     }
 
     private fun syncDynamicScheduleFromPage(view: WebView?) {
-        // Strictly read-only inspection of dynamic schedules declared in competition.html;
+        // Strictly read-only inspection of dynamic schedules declared or rendered in competition.html;
         // never alters localStorage, timers, daily lock state, or DOM elements.
         val probeJs = """
             (function(){
               try{
-                if(!window.AndroidBridge||typeof window.AndroidBridge.syncCompetitionSchedule!=='function')return;
-                var candidates=['competitionSchedule','contestSchedule','questionSchedule','dailyQuestions','questions','QUESTIONS','schedule','SCHEDULE','rounds','ROUNDS','slots','SLOTS'];
-                for(var i=0;i<candidates.length;i++){
-                  var v=window[candidates[i]];
-                  if(Array.isArray(v)&&v.length>0){
-                    window.AndroidBridge.syncCompetitionSchedule(JSON.stringify(v));
-                    return;
+                if(!window.AndroidBridge)return;
+                var sentStructured=false;
+                if(typeof window.AndroidBridge.syncCompetitionSchedule==='function'){
+                  var candidates=['competitionSchedule','contestSchedule','questionSchedule','dailyQuestions','questions','QUESTIONS','schedule','SCHEDULE','rounds','ROUNDS','slots','SLOTS','times','TIMES','startTimes','START_TIMES'];
+                  for(var i=0;i<candidates.length;i++){
+                    var v=window[candidates[i]];
+                    if(Array.isArray(v)&&v.length>0){
+                      window.AndroidBridge.syncCompetitionSchedule(JSON.stringify(v));
+                      sentStructured=true;
+                      break;
+                    }
+                    if(v&&typeof v==='object'&&(Array.isArray(v.questions)||Array.isArray(v.schedule)||Array.isArray(v.slots)||Array.isArray(v.rounds)||Array.isArray(v.times))){
+                      window.AndroidBridge.syncCompetitionSchedule(JSON.stringify(v));
+                      sentStructured=true;
+                      break;
+                    }
                   }
-                  if(v&&typeof v==='object'&&(Array.isArray(v.questions)||Array.isArray(v.schedule)||Array.isArray(v.slots)||Array.isArray(v.rounds))){
-                    window.AndroidBridge.syncCompetitionSchedule(JSON.stringify(v));
-                    return;
+                  if(!sentStructured){
+                    var els=document.querySelectorAll('[data-start-time],[data-starttime],[data-time],[data-start-hour],[data-hour],[data-start],[data-open-time]');
+                    if(els&&els.length>0){
+                      var list=[];
+                      for(var j=0;j<els.length;j++){
+                        var el=els[j];
+                        list.push({
+                          id:el.getAttribute('data-question-id')||el.getAttribute('data-id')||el.id||('q'+(j+1)),
+                          title:el.getAttribute('data-title')||el.getAttribute('data-label')||('السؤال '+(j+1)),
+                          startTime:el.getAttribute('data-start-time')||el.getAttribute('data-starttime')||el.getAttribute('data-time')||el.getAttribute('data-start')||el.getAttribute('data-open-time')||'',
+                          startHour:el.getAttribute('data-start-hour')||el.getAttribute('data-hour')||'',
+                          startMinute:el.getAttribute('data-start-minute')||el.getAttribute('data-minute')||'',
+                          date:el.getAttribute('data-date')||''
+                        });
+                      }
+                      window.AndroidBridge.syncCompetitionSchedule(JSON.stringify(list));
+                      sentStructured=true;
+                    }
                   }
                 }
-                var els=document.querySelectorAll('[data-start-time],[data-starttime],[data-time],[data-start-hour],[data-hour]');
-                if(els&&els.length>0){
-                  var list=[];
-                  for(var j=0;j<els.length;j++){
-                    var el=els[j];
-                    list.push({
-                      id:el.getAttribute('data-question-id')||el.getAttribute('data-id')||el.id||('q'+(j+1)),
-                      title:el.getAttribute('data-title')||el.getAttribute('data-label')||('السؤال '+(j+1)),
-                      startTime:el.getAttribute('data-start-time')||el.getAttribute('data-starttime')||el.getAttribute('data-time')||'',
-                      startHour:el.getAttribute('data-start-hour')||el.getAttribute('data-hour')||'',
-                      startMinute:el.getAttribute('data-start-minute')||el.getAttribute('data-minute')||'',
-                      date:el.getAttribute('data-date')||''
-                    });
+                if(!sentStructured&&typeof window.AndroidBridge.syncCompetitionPageContent==='function'){
+                  var snapshot=(document.documentElement&&document.documentElement.outerHTML)||((document.body&&document.body.innerText)||'');
+                  if(snapshot&&snapshot.length>0){
+                    window.AndroidBridge.syncCompetitionPageContent(snapshot.slice(0,200000));
                   }
-                  window.AndroidBridge.syncCompetitionSchedule(JSON.stringify(list));
                 }
               }catch(_e){}
             })();
         """.trimIndent()
         runCatching { view?.evaluateJavascript(probeJs, null) }
+        // Re-inspect once after JS renders dynamic schedule cards/tables.
+        mainHandler.postDelayed({
+            if (isVisible() && !hadMainFrameError) {
+                runCatching { competitionWeb?.evaluateJavascript(probeJs, null) }
+            }
+        }, 1200L)
         val appCtx = activity.applicationContext
         scheduleSyncExecutor.execute {
             runCatching {

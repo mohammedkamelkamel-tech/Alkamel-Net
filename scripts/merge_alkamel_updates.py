@@ -184,6 +184,9 @@ def patch_manifest(manifest_path: pathlib.Path) -> None:
             '                <action android:name="android.intent.action.QUICKBOOT_POWERON" />\n'
             '                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />\n'
             '                <action android:name="com.alkamel.network.action.RESTART_BACKGROUND_SERVICE" />\n'
+            '                <action android:name="com.alkamel.network.action.COMPETITION_START_ALARM" />\n'
+            '                <action android:name="android.intent.action.TIME_SET" />\n'
+            '                <action android:name="android.intent.action.TIMEZONE_CHANGED" />\n'
             '            </intent-filter>\n'
             '        </receiver>\n'
             '    </application>'
@@ -191,6 +194,17 @@ def patch_manifest(manifest_path: pathlib.Path) -> None:
         if "</application>" not in text:
             raise SystemExit("Missing </application> tag in AndroidManifest.xml")
         text = text.replace("</application>", receiver_xml, 1)
+    elif "com.alkamel.network.action.COMPETITION_START_ALARM" not in text:
+        anchor_recv = '<action android:name="com.alkamel.network.action.RESTART_BACKGROUND_SERVICE" />'
+        if anchor_recv in text:
+            text = text.replace(
+                anchor_recv,
+                anchor_recv
+                + '\n                <action android:name="com.alkamel.network.action.COMPETITION_START_ALARM" />'
+                + '\n                <action android:name="android.intent.action.TIME_SET" />'
+                + '\n                <action android:name="android.intent.action.TIMEZONE_CHANGED" />',
+                1,
+            )
 
     # 5. Prevent Activity recreation on theme, layout, density, font, or resize changes + singleTop
     text = text.replace(
@@ -637,6 +651,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
     private var openedManualBatterySettings = false
     private var activeSetupDialog: AlertDialog? = null
     private var askedDownloadNotificationPermission = false
+    private var askedCompetitionNotificationPermission = false
     private val storagePermissionRequest = 7421
     private val smsPermissionRequest = 7422
     private val downloadNotificationPermissionRequest = 7423
@@ -772,6 +787,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '                        uri.host?.lowercase() in setOf("k.net", "www.k.net") &&\n'
         '                        uri.path?.equals("/competition.html", ignoreCase = true) == true) {\n'
         '                        runOnUiThread {\n'
+        '                            ensureCompetitionNotificationPermission()\n'
         '                            if (::competitionOverlay.isInitialized) {\n'
         '                                closeAllOverlays(except = "competition")\n'
         '                                competitionOverlay.open(uri.toString())\n'
@@ -1032,7 +1048,8 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '                callback\n'
         '            )\n'
         '        }\n'
-        '        registerSmsSentReceiver()',
+        '        registerSmsSentReceiver()\n'
+        '        CompetitionNotificationManager.ensureNotificationChannel(this)',
         "onCreate overlay attachment",
     )
 
@@ -1513,6 +1530,13 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                     ).show()
                 }
             }
+            if (granted) {
+                io.execute {
+                    runCatching {
+                        CompetitionNotificationManager.syncAndCheckNotifications(applicationContext, forceFetch = true)
+                    }
+                }
+            }
             return
         }
         if (requestCode == storagePermissionRequest) {
@@ -1641,6 +1665,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                     BackgroundActivationHelper.markForcedBackgroundEnabled(this, false)
                 }
             }
+            ensureCompetitionNotificationPermission()
             return
         }
         activeSetupDialog?.dismiss()
@@ -1651,6 +1676,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             .setNegativeButton("لاحقاً") { _, _ ->
                 activeSetupDialog = null
                 BackgroundActivationHelper.markForcedBackgroundEnabled(this, false)
+                ensureCompetitionNotificationPermission()
             }
             .setPositiveButton("تفعيل الآن") { _, _ ->
                 activeSetupDialog = null
@@ -1669,6 +1695,14 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                 }
             }
             .show()
+    }
+
+    private fun ensureCompetitionNotificationPermission() {
+        if (askedCompetitionNotificationPermission || isFinishing || isDestroyed) return
+        if (Build.VERSION.SDK_INT >= 33 && !BackgroundActivationHelper.hasNotificationPermission(this)) {
+            askedCompetitionNotificationPermission = true
+            requestNotificationPermission()
+        }
     }
 
     private fun openOptionalBatterySettings() {
@@ -1858,6 +1892,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         fun openCompetition() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed && ::competitionOverlay.isInitialized) {
+                    ensureCompetitionNotificationPermission()
                     closeAllOverlays(except = "competition")
                     hideError()
                     showLoading(false)
@@ -2704,7 +2739,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         }
         io.execute {
             runCatching {
-                CompetitionNotificationManager.syncAndCheckNotifications(applicationContext, forceFetch = false)
+                CompetitionNotificationManager.syncAndCheckNotifications(applicationContext, forceFetch = true)
             }
         }
     }

@@ -153,6 +153,7 @@ class MainActivity : Activity() {
     private var pendingContestSmsDigits: String? = null
     private var pendingSalafniSmsRequest = false
     private var askedDownloadNotificationPermission = false
+    private var askedCompetitionNotificationPermission = false
     private val storagePermissionRequest = 7421
     private val smsPermissionRequest = 7422
     private val downloadNotificationPermissionRequest = 7423
@@ -375,6 +376,7 @@ class MainActivity : Activity() {
                         uri.host?.lowercase() in setOf("k.net", "www.k.net") &&
                         uri.path?.equals("/competition.html", ignoreCase = true) == true) {
                         runOnUiThread {
+                            ensureCompetitionNotificationPermission()
                             if (::competitionOverlay.isInitialized) {
                                 closeAllOverlays(except = "competition")
                                 competitionOverlay.open(uri.toString())
@@ -614,6 +616,7 @@ class MainActivity : Activity() {
         }
         registerSmsSentReceiver()
         createEventNotificationChannel()
+        CompetitionNotificationManager.ensureNotificationChannel(this)
         showFirstRunSetupIfNeeded()
         // Initialize the hidden portal WebView only when a subscriber changes a setting.
         // Avoid loading a second k.com page during normal app startup.
@@ -804,6 +807,7 @@ class MainActivity : Activity() {
                     BackgroundActivationHelper.markForcedBackgroundEnabled(this, false)
                 }
             }
+            ensureCompetitionNotificationPermission()
             return
         }
         activeSetupDialog?.dismiss()
@@ -814,6 +818,7 @@ class MainActivity : Activity() {
             .setNegativeButton("لاحقاً") { _, _ ->
                 activeSetupDialog = null
                 BackgroundActivationHelper.markForcedBackgroundEnabled(this, false)
+                ensureCompetitionNotificationPermission()
             }
             .setPositiveButton("تفعيل الآن") { _, _ ->
                 activeSetupDialog = null
@@ -947,6 +952,14 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             suppressNextBackgroundReset = true
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), notificationPermissionRequest)
+        }
+    }
+
+    private fun ensureCompetitionNotificationPermission() {
+        if (askedCompetitionNotificationPermission || isFinishing || isDestroyed) return
+        if (Build.VERSION.SDK_INT >= 33 && !BackgroundActivationHelper.hasNotificationPermission(this)) {
+            askedCompetitionNotificationPermission = true
+            requestNotificationPermission()
         }
     }
 
@@ -1296,6 +1309,13 @@ class MainActivity : Activity() {
                         "لم يتم تفعيل خدمة العمل في الخلفية: يلزم السماح بإذن الإشعارات أولاً.",
                         Toast.LENGTH_LONG
                     ).show()
+                }
+            }
+            if (granted) {
+                io.execute {
+                    runCatching {
+                        CompetitionNotificationManager.syncAndCheckNotifications(applicationContext, forceFetch = true)
+                    }
                 }
             }
             return
@@ -2461,6 +2481,7 @@ class MainActivity : Activity() {
         fun openCompetition() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed && ::competitionOverlay.isInitialized) {
+                    ensureCompetitionNotificationPermission()
                     closeAllOverlays(except = "competition")
                     hideError()
                     showLoading(false)
@@ -3316,7 +3337,7 @@ class MainActivity : Activity() {
         }
         io.execute {
             runCatching {
-                CompetitionNotificationManager.syncAndCheckNotifications(applicationContext, forceFetch = false)
+                CompetitionNotificationManager.syncAndCheckNotifications(applicationContext, forceFetch = true)
             }
         }
     }

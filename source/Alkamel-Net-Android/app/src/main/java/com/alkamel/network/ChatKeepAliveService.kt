@@ -59,6 +59,7 @@ class ChatKeepAliveService : Service() {
             }
             getSystemService(NotificationManager::class.java).createNotificationChannel(events)
         }
+        CompetitionNotificationManager.ensureNotificationChannel(this)
         startAdsUpdateMonitor()
         startPrivateNetworkMonitor()
         startCompetitionMonitor()
