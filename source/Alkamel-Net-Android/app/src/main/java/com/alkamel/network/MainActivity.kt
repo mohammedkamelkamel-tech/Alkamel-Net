@@ -2429,7 +2429,8 @@ class MainActivity : Activity() {
                         url.startsWith("http://30.30.30.30:8080/tv/") ||
                             url.startsWith("http://30.10.10.10:88/") -> "live"
                         url.startsWith("http://30.30.30.30:8096/") ||
-                            url.startsWith("http://30.10.10.10/") -> "rest"
+                            url.startsWith("http://30.10.10.10/") ||
+                            url.startsWith("http://10.10.10.10/") -> "rest"
                         else -> null
                     }
                     lastLoadedWebUrl = url
@@ -3168,7 +3169,8 @@ class MainActivity : Activity() {
                     effectiveUrl.startsWith("http://10.10.10.10:9999") ||
                     effectiveUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
                 effectiveUrl.startsWith("http://30.30.30.30:8096/") ||
-                    effectiveUrl.startsWith("http://30.10.10.10/") -> "rest"
+                    effectiveUrl.startsWith("http://30.10.10.10/") ||
+                    effectiveUrl.startsWith("http://10.10.10.10/") -> "rest"
                 isLiveCompetitionPage(effectiveUrl) -> "home"
                 else -> currentPageId.takeIf { VALID_PAGE_ID_REGEX.matches(it) } ?: "home"
             }
@@ -3381,6 +3383,7 @@ class MainActivity : Activity() {
     private fun isExternalServiceUrl(url: String): Boolean =
         url.startsWith("http://30.30.30.30:8096/") ||
         url.startsWith("http://30.10.10.10/") ||
+        url.startsWith("http://10.10.10.10/") ||
         url.startsWith("http://30.30.30.30:8080/tv/") ||
         url.startsWith("http://30.10.10.10:88/") ||
         url.startsWith("http://10.10.10.10:9999") ||

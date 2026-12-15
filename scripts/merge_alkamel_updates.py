@@ -446,19 +446,26 @@ def patch_home_rest_and_labels(home_path: pathlib.Path) -> None:
         count=1,
         flags=re.DOTALL,
     )
-    # Ensure third lounge tab exists inside the Leisure section
+    # Ensure third lounge tab exists inside the Leisure section and points strictly to http://10.10.10.10/
     if "الاستراحة الثالثة" not in text:
         anchor = '<button class="btn secondary" onclick="go(\'http://30.10.10.10/\')">☕ الاستراحة الثانية</button>'
         if anchor in text:
             text = text.replace(
                 anchor,
-                anchor + '\n<button class="btn secondary" onclick="go(\'http://30.10.10.10/\')">☕ الاستراحة الثالثة</button>',
+                anchor + '\n<button class="btn secondary" onclick="go(\'http://10.10.10.10/\')">☕ الاستراحة الثالثة</button>',
                 1,
             )
-    if "rest3:'http://30.10.10.10/'" not in text and "rest2:'http://30.10.10.10/'," in text:
+    else:
+        text = text.replace(
+            'onclick="go(\'http://30.10.10.10/\')">☕ الاستراحة الثالثة',
+            'onclick="go(\'http://10.10.10.10/\')">☕ الاستراحة الثالثة',
+        )
+    if "rest3:'http://30.10.10.10/'" in text:
+        text = text.replace("rest3:'http://30.10.10.10/'", "rest3:'http://10.10.10.10/'")
+    elif "rest3:'http://10.10.10.10/'" not in text and "rest2:'http://30.10.10.10/'," in text:
         text = text.replace(
             "rest2:'http://30.10.10.10/',",
-            "rest2:'http://30.10.10.10/',rest3:'http://30.10.10.10/',",
+            "rest2:'http://30.10.10.10/',rest3:'http://10.10.10.10/',",
             1,
         )
     # Ensure Support Section 2 («المشاكل والحلول») opens its own dedicated troubleshooting UI
@@ -1864,7 +1871,8 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                         url.startsWith("http://30.30.30.30:8080/tv/") ||
                             url.startsWith("http://30.10.10.10:88/") -> "live"
                         url.startsWith("http://30.30.30.30:8096/") ||
-                            url.startsWith("http://30.10.10.10/") -> "rest"
+                            url.startsWith("http://30.10.10.10/") ||
+                            url.startsWith("http://10.10.10.10/") -> "rest"
                         else -> null
                     }
                     lastLoadedWebUrl = url
@@ -2450,7 +2458,8 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                     effectiveUrl.startsWith("http://10.10.10.10:9999") ||
                     effectiveUrl.startsWith("https://appassets.androidplatform.net/assets/hd/") -> "live"
                 effectiveUrl.startsWith("http://30.30.30.30:8096/") ||
-                    effectiveUrl.startsWith("http://30.10.10.10/") -> "rest"
+                    effectiveUrl.startsWith("http://30.10.10.10/") ||
+                    effectiveUrl.startsWith("http://10.10.10.10/") -> "rest"
                 else -> currentPageId.takeIf { VALID_PAGE_ID_REGEX.matches(it) } ?: "home"
             }
             pendingPageAfterHome = returnPage
@@ -2798,6 +2807,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
     private fun isExternalServiceUrl(url: String): Boolean =
         url.startsWith("http://30.30.30.30:8096/") ||
         url.startsWith("http://30.10.10.10/") ||
+        url.startsWith("http://10.10.10.10/") ||
         url.startsWith("http://30.30.30.30:8080/tv/") ||
         url.startsWith("http://30.10.10.10:88/") ||
         url.startsWith("http://10.10.10.10:9999") ||
