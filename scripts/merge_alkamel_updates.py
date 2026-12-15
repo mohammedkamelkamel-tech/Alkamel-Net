@@ -668,7 +668,19 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
     private lateinit var downloadBanner: LinearLayout
     private var downloadBannerTitle: TextView? = null
     private var downloadBannerOpenBtn: Button? = null
+    private data class PendingBlobDownload(
+        val blobUrl: String,
+        val suggestedName: String?,
+        val mimeType: String?
+    )
+    private data class PendingDataDownload(
+        val dataUrl: String,
+        val suggestedName: String?,
+        val mimeType: String?
+    )
     private var pendingDownloadRequest: DirectDownloadHelper.Request? = null
+    private var pendingBlobDownload: PendingBlobDownload? = null
+    private var pendingDataDownload: PendingDataDownload? = null
     private var pendingContestSmsDigits: String? = null
     private var pendingSalafniSmsRequest = false
     private var awaitingBackgroundActivation = false
@@ -772,32 +784,209 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         "onCreate launcher task guard",
     )
 
-    # 2. Remove explicit offscreen LAYER_TYPE_HARDWARE + add DownloadListener + third-party cookies on primary WebView
+    # 2. Remove explicit offscreen LAYER_TYPE_HARDWARE + enable popup/download/UA + third-party cookies on primary WebView
     if "setLayerType(View.LAYER_TYPE_HARDWARE, null)" in text:
         text = text.replace(
             "setLayerType(View.LAYER_TYPE_HARDWARE, null)",
             "// Rely on window hardware acceleration to avoid WebView touch/repaint stalls after resume",
             1,
         )
+    text = text.replace(
+        "            settings.javaScriptCanOpenWindowsAutomatically = false\n            settings.setSupportMultipleWindows(false)",
+        "            settings.javaScriptCanOpenWindowsAutomatically = true\n"
+        "            settings.setSupportMultipleWindows(true)\n"
+        "            runCatching {\n"
+        "                val defaultUa = settings.userAgentString.orEmpty()\n"
+        "                if (defaultUa.isNotBlank()) {\n"
+        "                    settings.userAgentString = defaultUa\n"
+        "                        .replace(\"; wv)\", \")\")\n"
+        "                        .replace(\"Version/4.0 \", \"\")\n"
+        "                }\n"
+        "            }",
+        1,
+    )
+    popup_chrome_addition = '''                override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
+                    Log.d("AlkamelNet-Web", "${message.message()} -- ${message.sourceId()}:${message.lineNumber()}")
+                    return true
+                }
+
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: android.os.Message?
+                ): Boolean {
+                    val parentPageUrl = view?.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: lastLoadedWebUrl
+                    if (resultMsg == null || (!isUserGesture && !isLoungePage(parentPageUrl))) return false
+                    var popupDestroyed = false
+                    val popup = WebView(this@MainActivity)
+                    val destroyPopup: () -> Unit = {
+                        if (!popupDestroyed) {
+                            popupDestroyed = true
+                            popup.post {
+                                runCatching {
+                                    popup.stopLoading()
+                                    popup.destroy()
+                                }
+                            }
+                        }
+                    }
+                    popup.settings.javaScriptEnabled = true
+                    popup.settings.domStorageEnabled = true
+                    popup.settings.javaScriptCanOpenWindowsAutomatically = false
+                    popup.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    popup.settings.userAgentString = settings.userAgentString
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true)
+                    popup.addJavascriptInterface(LoungeDownloadBridge(), "AlkamelLoungeDownload")
+                    popup.setDownloadListener { dlUrl, userAgent, contentDisposition, mimetype, _ ->
+                        handleWebDownload(
+                            url = dlUrl,
+                            userAgent = userAgent ?: settings.userAgentString,
+                            contentDisposition = contentDisposition,
+                            mimeType = mimetype,
+                            referer = parentPageUrl,
+                            sourceWebView = popup
+                        )
+                        if (dlUrl?.startsWith("blob:", ignoreCase = true) == true) {
+                            mainHandler.postDelayed({ destroyPopup() }, 8000L)
+                        } else {
+                            destroyPopup()
+                        }
+                    }
+                    popup.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            popupView: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val target = request?.url ?: return true
+                            val scheme = target.scheme?.lowercase().orEmpty()
+                            when {
+                                scheme == "blob" || scheme == "data" -> {
+                                    handleWebDownload(
+                                        url = target.toString(),
+                                        userAgent = settings.userAgentString,
+                                        contentDisposition = null,
+                                        mimeType = null,
+                                        referer = parentPageUrl,
+                                        sourceWebView = popupView ?: popup
+                                    )
+                                    if (scheme == "blob") {
+                                        mainHandler.postDelayed({ destroyPopup() }, 8000L)
+                                    } else {
+                                        destroyPopup()
+                                    }
+                                    return true
+                                }
+                                isLikelyDirectDownloadUrl(target) -> {
+                                    handleWebDownload(
+                                        url = target.toString(),
+                                        userAgent = settings.userAgentString,
+                                        contentDisposition = null,
+                                        mimeType = null,
+                                        referer = parentPageUrl
+                                    )
+                                    destroyPopup()
+                                    return true
+                                }
+                                scheme in setOf("http", "https") &&
+                                    (target.host in allowedHosts || (isLoungePage(parentPageUrl) && isPrivateLanHost(target.host))) -> {
+                                    return false
+                                }
+                                scheme == "https" && target.host == "appassets.androidplatform.net" -> {
+                                    web.post { if (!isFinishing && !isDestroyed) web.loadUrl(target.toString()) }
+                                    destroyPopup()
+                                    return true
+                                }
+                                else -> {
+                                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, target)) }
+                                    destroyPopup()
+                                    return true
+                                }
+                            }
+                        }
+
+                        override fun onPageFinished(popupView: WebView?, url: String?) {
+                            super.onPageFinished(popupView, url)
+                            if (popupDestroyed) return
+                            val target = runCatching { Uri.parse(url ?: return) }.getOrNull() ?: return
+                            val scheme = target.scheme?.lowercase().orEmpty()
+                            if (scheme in setOf("http", "https") &&
+                                (target.host in allowedHosts || (isLoungePage(parentPageUrl) && isPrivateLanHost(target.host)))
+                            ) {
+                                web.post {
+                                    if (!isFinishing && !isDestroyed) {
+                                        val headers = if (parentPageUrl.startsWith("http://", true) || parentPageUrl.startsWith("https://", true)) {
+                                            mapOf("Referer" to parentPageUrl)
+                                        } else {
+                                            emptyMap()
+                                        }
+                                        web.loadUrl(target.toString(), headers)
+                                    }
+                                }
+                                destroyPopup()
+                            }
+                        }
+                    }
+                    val transport = resultMsg.obj as? WebView.WebViewTransport ?: run {
+                        destroyPopup()
+                        return false
+                    }
+                    mainHandler.postDelayed({ destroyPopup() }, 20_000L)
+                    transport.webView = popup
+                    resultMsg.sendToTarget()
+                    return true
+                }'''
+    text = replace_once(
+        text,
+        '                override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {\n'
+        '                    Log.d("AlkamelNet-Web", "${message.message()} -- ${message.sourceId()}:${message.lineNumber()}")\n'
+        '                    return true\n'
+        '                }',
+        popup_chrome_addition,
+        "WebChromeClient onCreateWindow download popup handler",
+    )
     text = replace_once(
         text,
         '            addJavascriptInterface(Bridge(), "AndroidBridge")',
         '            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)\n'
         '            setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->\n'
-        '                handleWebDownload(url, userAgent, contentDisposition, mimetype, this.url)\n'
+        '                val activeReferer = this.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: lastLoadedWebUrl\n'
+        '                handleWebDownload(\n'
+        '                    url = url,\n'
+        '                    userAgent = userAgent ?: settings.userAgentString,\n'
+        '                    contentDisposition = contentDisposition,\n'
+        '                    mimeType = mimetype,\n'
+        '                    referer = activeReferer,\n'
+        '                    sourceWebView = this\n'
+        '                )\n'
         '            }\n'
+        '            addJavascriptInterface(LoungeDownloadBridge(), "AlkamelLoungeDownload")\n'
         '            addJavascriptInterface(Bridge(), "AndroidBridge")\n'
         '            bridgeAttached = true',
         "primary WebView DownloadListener",
     )
 
-    # 3. Route http(s)://k.net/Card.html and /competition.html to native overlays
+    # 3. Route http(s)://k.net/Card.html, /competition.html, blob/data, and lounge download URLs
     text = replace_once(
         text,
         '                    if (uri.host == "appassets.androidplatform.net" && uri.scheme == "https") return false\n'
         '                    if (uri.scheme == "http" && uri.host in allowedHosts) return false',
-        '                    if (uri.host == "appassets.androidplatform.net" && uri.scheme == "https") return false\n'
-        '                    if ((uri.scheme == "http" || uri.scheme == "https") &&\n'
+        '                    val scheme = uri.scheme?.lowercase().orEmpty()\n'
+        '                    val activePageUrl = view?.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: lastLoadedWebUrl\n'
+        '                    val inLounge = isLoungePage(activePageUrl)\n'
+        '                    if (uri.host == "appassets.androidplatform.net" && scheme == "https") return false\n'
+        '                    if (scheme == "blob" || scheme == "data") {\n'
+        '                        handleWebDownload(\n'
+        '                            url = uri.toString(),\n'
+        '                            userAgent = view?.settings?.userAgentString,\n'
+        '                            contentDisposition = null,\n'
+        '                            mimeType = null,\n'
+        '                            referer = activePageUrl,\n'
+        '                            sourceWebView = view\n'
+        '                        )\n'
+        '                        return true\n'
+        '                    }\n'
+        '                    if ((scheme == "http" || scheme == "https") &&\n'
         '                        uri.host?.lowercase() in setOf("k.net", "www.k.net") &&\n'
         '                        uri.path?.equals("/Card.html", ignoreCase = true) == true) {\n'
         '                        runOnUiThread {\n'
@@ -808,7 +997,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '                        }\n'
         '                        return true\n'
         '                    }\n'
-        '                    if ((uri.scheme == "http" || uri.scheme == "https") &&\n'
+        '                    if ((scheme == "http" || scheme == "https") &&\n'
         '                        uri.host?.lowercase() in setOf("k.net", "www.k.net") &&\n'
         '                        uri.path?.equals("/competition.html", ignoreCase = true) == true) {\n'
         '                        runOnUiThread {\n'
@@ -820,7 +1009,20 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         '                        }\n'
         '                        return true\n'
         '                    }\n'
-        '                    if (uri.scheme == "http" && uri.host in allowedHosts) return false',
+        '                    if (inLounge && isLikelyDirectDownloadUrl(uri)) {\n'
+        '                        handleWebDownload(\n'
+        '                            url = uri.toString(),\n'
+        '                            userAgent = view?.settings?.userAgentString,\n'
+        '                            contentDisposition = null,\n'
+        '                            mimeType = null,\n'
+        '                            referer = activePageUrl,\n'
+        '                            sourceWebView = view\n'
+        '                        )\n'
+        '                        return true\n'
+        '                    }\n'
+        '                    if (scheme in setOf("http", "https") &&\n'
+        '                        (uri.host in allowedHosts || (inLounge && isPrivateLanHost(uri.host)))'
+        ') return false',
         "shouldOverrideUrlLoading Card.html and competition.html routes",
     )
 
@@ -937,6 +1139,9 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                         hasLoadedContent = true
                         hideError()
                         showLoading(false)
+                        if (isLoungePage(url)) {
+                            injectLoungeDownloadHook(view)
+                        }
                     }
                 }'''
     text = replace_once(text, page_callbacks_old, page_callbacks_new, "onPageStarted..onPageFinished")
@@ -1559,9 +1764,26 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         }
         if (requestCode == storagePermissionRequest) {
             val pending = pendingDownloadRequest
+            val pendingData = pendingDataDownload
+            val pendingBlob = pendingBlobDownload
             pendingDownloadRequest = null
+            pendingDataDownload = null
+            pendingBlobDownload = null
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                if (pending != null) downloadHelper.startHttpDownload(pending)
+                when {
+                    pending != null -> downloadHelper.startHttpDownload(pending)
+                    pendingData != null -> downloadHelper.startBase64Download(
+                        pendingData.dataUrl,
+                        pendingData.suggestedName,
+                        pendingData.mimeType
+                    )
+                    pendingBlob != null -> fetchBlobInWebView(
+                        web,
+                        pendingBlob.blobUrl,
+                        pendingBlob.suggestedName,
+                        pendingBlob.mimeType
+                    )
+                }
             } else {
                 Toast.makeText(this, "يلزم منح إذن التخزين لحفظ الملفات في مجلد Downloads", Toast.LENGTH_LONG).show()
             }
@@ -2211,30 +2433,197 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         }
     }
 
+    private fun isPrivateLanHost(host: String?): Boolean {
+        val h = host?.lowercase()?.trim().orEmpty()
+        if (h.isEmpty()) return false
+        return h in allowedHosts ||
+            h.startsWith("10.") ||
+            h.startsWith("30.") ||
+            h.startsWith("192.168.") ||
+            Regex("^172\\\\.(1[6-9]|2[0-9]|3[0-1])\\\\.").containsMatchIn(h)
+    }
+
+    private fun isLoungePage(url: String?): Boolean {
+        val uri = runCatching { Uri.parse(url ?: return false) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase()?.trim().orEmpty()
+        if (host.isEmpty() || host == "k.com" || host == "k.net" || host == "www.k.net" || host == "appassets.androidplatform.net") {
+            return false
+        }
+        return host == "10.10.10.10" || host == "30.10.10.10" || host == "30.30.30.30" || isPrivateLanHost(host)
+    }
+
+    private fun isLikelyDirectDownloadUrl(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme != "http" && scheme != "https") return false
+        val lastSegment = uri.lastPathSegment?.lowercase().orEmpty()
+        val ext = lastSegment.substringAfterLast('.', "")
+        val downloadExts = setOf(
+            "mp4", "mkv", "avi", "mov", "m4v", "webm", "flv", "wmv", "ts", "3gp",
+            "mp3", "m4a", "wav", "flac", "ogg", "aac",
+            "zip", "rar", "7z", "tar", "gz", "iso", "apk", "xapk", "obb", "exe", "msi",
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "epub", "srt", "ass"
+        )
+        if (ext.isNotEmpty() && ext != lastSegment && ext in downloadExts) return true
+        val query = uri.query?.lowercase().orEmpty()
+        return query.contains("download=1") ||
+            query.contains("download=true") ||
+            query.contains("dl=1") ||
+            query.contains("attachment=1") ||
+            query.contains("action=download") ||
+            query.contains("response-content-disposition=attachment")
+    }
+
+    private inner class LoungeDownloadBridge {
+        @JavascriptInterface
+        fun downloadUrl(url: String?, suggestedName: String?, mimeType: String?) {
+            val raw = url?.trim().orEmpty()
+            if (raw.isEmpty()) return
+            runOnUiThread {
+                val activePage = web.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: lastLoadedWebUrl
+                if (!isLoungePage(activePage)) return@runOnUiThread
+                handleWebDownload(
+                    url = raw,
+                    userAgent = web.settings.userAgentString,
+                    contentDisposition = null,
+                    mimeType = mimeType,
+                    referer = activePage,
+                    suggestedFileName = suggestedName,
+                    sourceWebView = web
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun beginBlobDownload(fileName: String?, mimeType: String?): String {
+            if (!isLoungePage(lastLoadedWebUrl)) return ""
+            return downloadHelper.beginBlobSession(fileName, mimeType)
+        }
+
+        @JavascriptInterface
+        fun appendBlobChunk(sessionId: String?, base64Chunk: String?) {
+            if (sessionId.isNullOrBlank() || base64Chunk.isNullOrBlank()) return
+            downloadHelper.appendBlobChunk(sessionId, base64Chunk)
+        }
+
+        @JavascriptInterface
+        fun finishBlobDownload(sessionId: String?) {
+            if (sessionId.isNullOrBlank()) return
+            downloadHelper.finishBlobSession(sessionId)
+        }
+
+        @JavascriptInterface
+        fun failBlobDownload(sessionId: String?, reason: String?) {
+            downloadHelper.failBlobSession(sessionId.orEmpty(), reason)
+        }
+    }
+
+    private fun injectLoungeDownloadHook(targetView: WebView?) {
+        if (targetView == null || isFinishing || isDestroyed) return
+        val script = "(function(){" +
+            "if(window.__alkamelDlHook)return;window.__alkamelDlHook=true;" +
+            "window.__alkamelFetchBlob=function(blobUrl,fileName,mimeHint){" +
+            "if(!window.AlkamelLoungeDownload||!blobUrl)return;" +
+            "fetch(blobUrl).then(function(resp){" +
+            "if(!resp.ok)throw new Error('HTTP '+resp.status);" +
+            "var ht=(resp.headers&&resp.headers.get)?(resp.headers.get('content-type')||''):'';" +
+            "return resp.blob().then(function(blob){" +
+            "var mime=(blob&&blob.type)||ht||mimeHint||'application/octet-stream';" +
+            "var sid=window.AlkamelLoungeDownload.beginBlobDownload(fileName||'',mime);" +
+            "if(!sid)return;var chunkSize=393216;var offset=0;" +
+            "function pump(){" +
+            "if(offset>=blob.size){window.AlkamelLoungeDownload.finishBlobDownload(sid);return;}" +
+            "var slice=blob.slice(offset,Math.min(offset+chunkSize,blob.size));offset+=slice.size;" +
+            "var reader=new FileReader();" +
+            "reader.onloadend=function(){try{" +
+            "var res=String(reader.result||'');var idx=res.indexOf(',');" +
+            "var b64=idx>=0?res.slice(idx+1):res;" +
+            "if(b64)window.AlkamelLoungeDownload.appendBlobChunk(sid,b64);pump();" +
+            "}catch(err){window.AlkamelLoungeDownload.failBlobDownload(sid,String(err&&err.message||err));}};" +
+            "reader.onerror=function(){window.AlkamelLoungeDownload.failBlobDownload(sid,'تعذر قراءة بيانات الملف');};" +
+            "reader.readAsDataURL(slice);}" +
+            "pump();});" +
+            "}).catch(function(err){if(window.AlkamelLoungeDownload)window.AlkamelLoungeDownload.failBlobDownload('',String(err&&err.message||err));});};" +
+            "function handleAnchor(a){" +
+            "if(!a||!a.href||!window.AlkamelLoungeDownload)return false;" +
+            "var href=String(a.href||'').trim();if(!href)return false;" +
+            "var hasDl=a.hasAttribute('download');var name=hasDl?(a.getAttribute('download')||''):'';" +
+            "if(href.indexOf('blob:')===0){window.__alkamelFetchBlob(href,name,'');return true;}" +
+            "if(href.indexOf('data:')===0){window.AlkamelLoungeDownload.downloadUrl(href,name,'');return true;}" +
+            "if(hasDl&&(href.indexOf('http://')===0||href.indexOf('https://')===0)){window.AlkamelLoungeDownload.downloadUrl(href,name,'');return true;}" +
+            "return false;}" +
+            "document.addEventListener('click',function(e){var el=e.target;while(el&&el.tagName!=='A'){el=el.parentElement;}if(el&&handleAnchor(el)){e.preventDefault();e.stopPropagation();}},true);" +
+            "var origClick=HTMLAnchorElement.prototype.click;" +
+            "HTMLAnchorElement.prototype.click=function(){if(handleAnchor(this))return;return origClick.apply(this,arguments);};" +
+            "})();"
+        targetView.evaluateJavascript(script, null)
+    }
+
+    private fun fetchBlobInWebView(
+        targetView: WebView?,
+        blobUrl: String,
+        suggestedName: String?,
+        mimeType: String?
+    ) {
+        val viewToUse = targetView ?: if (::web.isInitialized) web else return
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            injectLoungeDownloadHook(viewToUse)
+            val js = "window.__alkamelFetchBlob && window.__alkamelFetchBlob(" +
+                "${JSONObject.quote(blobUrl)},${JSONObject.quote(suggestedName.orEmpty())},${JSONObject.quote(mimeType.orEmpty())});"
+            viewToUse.evaluateJavascript(js, null)
+        }
+    }
+
     private fun handleWebDownload(
         url: String?,
         userAgent: String?,
         contentDisposition: String?,
         mimeType: String?,
-        referer: String?
+        referer: String?,
+        suggestedFileName: String? = null,
+        sourceWebView: WebView? = null
     ) {
         showLoading(false)
         val cleanUrl = url?.trim().orEmpty()
         if (cleanUrl.isEmpty()) return
-        if (cleanUrl.startsWith("data:", ignoreCase = true)) {
+        val effectiveReferer = referer?.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        } ?: lastLoadedWebUrl.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        }
+
+        if (cleanUrl.startsWith("blob:", ignoreCase = true)) {
+            requestDownloadNotificationsIfNeeded()
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
                 checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
             ) {
-                Toast.makeText(this, "يلزم منح إذن التخزين أولاً لحفظ الملفات", Toast.LENGTH_LONG).show()
+                pendingBlobDownload = PendingBlobDownload(cleanUrl, suggestedFileName, mimeType)
+                Toast.makeText(this, "يلزم منح إذن التخزين أولاً لحفظ الملفات في مجلد Downloads", Toast.LENGTH_LONG).show()
                 suppressNextBackgroundReset = true
                 requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), storagePermissionRequest)
                 return
             }
-            requestDownloadNotificationsIfNeeded()
-            val headerMime = cleanUrl.substringAfter("data:").substringBefore(';').substringBefore(',')
-            downloadHelper.startBase64Download(cleanUrl, null, headerMime.ifBlank { mimeType })
+            fetchBlobInWebView(sourceWebView, cleanUrl, suggestedFileName, mimeType)
             return
         }
+
+        if (cleanUrl.startsWith("data:", ignoreCase = true)) {
+            requestDownloadNotificationsIfNeeded()
+            val headerMime = cleanUrl.substringAfter("data:").substringBefore(';').substringBefore(',')
+            val resolvedMime = headerMime.ifBlank { mimeType }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+            ) {
+                pendingDataDownload = PendingDataDownload(cleanUrl, suggestedFileName, resolvedMime)
+                Toast.makeText(this, "يلزم منح إذن التخزين أولاً لحفظ الملفات في مجلد Downloads", Toast.LENGTH_LONG).show()
+                suppressNextBackgroundReset = true
+                requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), storagePermissionRequest)
+                return
+            }
+            downloadHelper.startBase64Download(cleanUrl, suggestedFileName, resolvedMime)
+            return
+        }
+
         if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
             !cleanUrl.startsWith("https://", ignoreCase = true)
         ) {
@@ -2244,10 +2633,11 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
         handleDirectDownloadRequest(
             DirectDownloadHelper.Request(
                 url = cleanUrl,
-                userAgent = userAgent,
+                userAgent = userAgent ?: if (::web.isInitialized) web.settings.userAgentString else null,
                 contentDisposition = contentDisposition,
                 mimeType = mimeType,
-                referer = referer
+                referer = effectiveReferer,
+                suggestedFileName = suggestedFileName
             )
         )
     }
@@ -2259,6 +2649,7 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
                 checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
             ) {
                 pendingDownloadRequest = request
+                Toast.makeText(this, "يلزم منح إذن التخزين لحفظ الملف في مجلد Downloads", Toast.LENGTH_LONG).show()
                 suppressNextBackgroundReset = true
                 requestPermissions(
                     arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE),
@@ -2296,6 +2687,9 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
             }
             is DirectDownloadHelper.DownloadEvent.Failed -> {
                 Toast.makeText(this, "فشل التنزيل (${event.fileName}): ${event.reason}", Toast.LENGTH_LONG).show()
+            }
+            is DirectDownloadHelper.DownloadEvent.Notice -> {
+                Toast.makeText(this, event.message, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -2876,17 +3270,12 @@ def patch_main_activity(kt_path: pathlib.Path) -> None:
     )
     text = replace_once(
         text,
-        '            stopLanChat()\n            io.shutdownNow()',
-        '            stopLanChat()\n            if (::downloadHelper.isInitialized) downloadHelper.shutdown()\n            io.shutdownNow()',
-        "onDestroy downloadHelper shutdown",
-    )
-    text = replace_once(
-        text,
         '        if (::web.isInitialized) {\n            web.removeJavascriptInterface("AndroidBridge")',
+        '        if (::downloadHelper.isInitialized) downloadHelper.shutdown()\n'
         '        if (::hdPlayerOverlay.isInitialized) hdPlayerOverlay.destroy()\n'
         '        if (::competitionOverlay.isInitialized) competitionOverlay.destroy()\n'
         '        if (::cardPurchaseOverlay.isInitialized) cardPurchaseOverlay.destroy()\n'
-        '        if (::web.isInitialized) {\n            web.removeJavascriptInterface("AndroidBridge")\n            bridgeAttached = false',
+        '        if (::web.isInitialized) {\n            web.removeJavascriptInterface("AndroidBridge")\n            web.removeJavascriptInterface("AlkamelLoungeDownload")\n            bridgeAttached = false',
         "onDestroy overlays",
     )
     if '@Suppress("DEPRECATION") Notification.Builder(this)' in text:
