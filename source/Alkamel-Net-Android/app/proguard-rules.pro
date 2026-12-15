@@ -18,6 +18,9 @@
 -keep,allowoptimization class com.alkamel.network.BackgroundKeepAliveReceiver {
     public <init>();
 }
+-keep,allowoptimization class com.alkamel.network.DownloadActionReceiver {
+    public <init>();
+}
 
 # The bridge is instantiated directly by MainActivity; its annotated entry points
 # are retained by the rule above, while unrelated implementation details stay obfuscatable.

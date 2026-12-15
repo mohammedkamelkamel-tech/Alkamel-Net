@@ -147,17 +147,22 @@ class MainActivity : Activity() {
     private lateinit var hdPlayerOverlay: HdPlayerOverlay
     private lateinit var competitionOverlay: CompetitionOverlay
     private lateinit var downloadBanner: LinearLayout
-    private var downloadBannerTitle: TextView? = null
-    private var downloadBannerOpenBtn: Button? = null
+    private var downloadDockHeader: TextView? = null
+    private var downloadDockToggleBtn: Button? = null
+    private var downloadDockList: LinearLayout? = null
+    private var downloadDockCollapsed = false
+    private var lastLoungeContentTitle: String = ""
     private data class PendingBlobDownload(
         val blobUrl: String,
         val suggestedName: String?,
-        val mimeType: String?
+        val mimeType: String?,
+        val contentTitle: String? = null
     )
     private data class PendingDataDownload(
         val dataUrl: String,
         val suggestedName: String?,
-        val mimeType: String?
+        val mimeType: String?,
+        val contentTitle: String? = null
     )
     private var pendingDownloadRequest: DirectDownloadHelper.Request? = null
     private var pendingBlobDownload: PendingBlobDownload? = null
@@ -560,6 +565,7 @@ class MainActivity : Activity() {
                     // bridge attached for that embedded home document; remote service pages
                     // still have the bridge removed.
                     if (urlIsLocal(url) || isLiveCompetitionPage(url) || url?.startsWith("data:") == true) {
+                        lastLoungeContentTitle = ""
                         if (!bridgeAttached) {
                             view?.addJavascriptInterface(Bridge(), "AndroidBridge")
                             bridgeAttached = true
@@ -621,6 +627,20 @@ class MainActivity : Activity() {
                         if (isLoungePage(url)) {
                             injectLoungeDownloadHook(view)
                         }
+                    }
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    if (!url.isNullOrBlank() && url != "about:blank") {
+                        lastLoadedWebUrl = url
+                    }
+                    if (isLoungePage(url)) {
+                        injectLoungeDownloadHook(view)
+                        view?.evaluateJavascript(
+                            "window.__alkamelRefreshTitle && window.__alkamelRefreshTitle();",
+                            null
+                        )
                     }
                 }
 
@@ -745,6 +765,8 @@ class MainActivity : Activity() {
         errorPanel.visibility = View.GONE
         downloadBanner.visibility = View.GONE
         setContentView(root)
+        downloadHelper.restoreAndAutoResume()
+        renderDownloadDock(downloadHelper.getTasksSnapshot())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerPredictiveBackCallback()
         }
@@ -1478,13 +1500,15 @@ class MainActivity : Activity() {
                     pendingData != null -> downloadHelper.startBase64Download(
                         pendingData.dataUrl,
                         pendingData.suggestedName,
-                        pendingData.mimeType
+                        pendingData.mimeType,
+                        pendingData.contentTitle
                     )
                     pendingBlob != null -> fetchBlobInWebView(
                         web,
                         pendingBlob.blobUrl,
                         pendingBlob.suggestedName,
-                        pendingBlob.mimeType
+                        pendingBlob.mimeType,
+                        pendingBlob.contentTitle
                     )
                 }
             } else {
@@ -3123,12 +3147,28 @@ class MainActivity : Activity() {
 
     private inner class LoungeDownloadBridge {
         @JavascriptInterface
+        fun updateContentTitle(title: String?) {
+            val clean = title?.trim().orEmpty()
+            if (clean.isNotBlank()) {
+                runOnUiThread {
+                    lastLoungeContentTitle = clean.take(140)
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun downloadUrl(url: String?, suggestedName: String?, mimeType: String?) {
+            downloadUrlWithTitle(url, suggestedName, mimeType, null)
+        }
+
+        @JavascriptInterface
+        fun downloadUrlWithTitle(url: String?, suggestedName: String?, mimeType: String?, contentTitle: String?) {
             val raw = url?.trim().orEmpty()
             if (raw.isEmpty()) return
             runOnUiThread {
                 val activePage = web.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: lastLoadedWebUrl
                 if (!isLoungePage(activePage)) return@runOnUiThread
+                val effectiveTitle = contentTitle?.trim()?.takeIf { it.isNotBlank() } ?: lastLoungeContentTitle.takeIf { it.isNotBlank() }
                 handleWebDownload(
                     url = raw,
                     userAgent = web.settings.userAgentString,
@@ -3136,6 +3176,7 @@ class MainActivity : Activity() {
                     mimeType = mimeType,
                     referer = activePage,
                     suggestedFileName = suggestedName,
+                    contentTitle = effectiveTitle,
                     sourceWebView = web
                 )
             }
@@ -3143,8 +3184,14 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun beginBlobDownload(fileName: String?, mimeType: String?): String {
+            return beginBlobDownloadWithTitle(fileName, mimeType, null)
+        }
+
+        @JavascriptInterface
+        fun beginBlobDownloadWithTitle(fileName: String?, mimeType: String?, contentTitle: String?): String {
             if (!isLoungePage(lastLoadedWebUrl)) return ""
-            return downloadHelper.beginBlobSession(fileName, mimeType)
+            val effectiveTitle = contentTitle?.trim()?.takeIf { it.isNotBlank() } ?: lastLoungeContentTitle.takeIf { it.isNotBlank() }
+            return downloadHelper.beginBlobSession(fileName, mimeType, effectiveTitle)
         }
 
         @JavascriptInterface
@@ -3169,16 +3216,83 @@ class MainActivity : Activity() {
         if (targetView == null || isFinishing || isDestroyed) return
         val script = """
             (function(){
+              function cleanTxt(s){
+                return String(s || '').replace(/\s+/g, ' ').trim();
+              }
+              function isNoiseTitle(t){
+                var l = cleanTxt(t).toLowerCase();
+                if(!l || l.length < 2) return true;
+                return l === 'jellyfin' || l === 'home' || l === 'الرئيسية' ||
+                  l === 'الاستراحة' || l === 'الاستراحة الأولى' || l === 'الاستراحة الثانية' || l === 'الاستراحة الثالثة' ||
+                  l === 'تحميل' || l === 'تنزيل' || l === 'download' || l === 'مشاهدة' || l === 'play';
+              }
+              function pickBestTitle(el){
+                var cands = [];
+                if(el){
+                  cands.push(el.getAttribute && el.getAttribute('data-title'));
+                  cands.push(el.getAttribute && el.getAttribute('data-name'));
+                  cands.push(el.getAttribute && el.getAttribute('title'));
+                  cands.push(el.getAttribute && el.getAttribute('aria-label'));
+                  var box = el.closest ? el.closest('article, .card, .item, .movie, .episode, .listItem, .detailSection, .itemDetailPage, .modal, .dialog, li, tr') : null;
+                  if(box){
+                    var h = box.querySelector('h1, h2, h3, .itemName, .nameContainer, .video-title, .movie-title, .episode-title, .cardText-first, .detailTitle, [class*="title"], [class*="name"]');
+                    if(h) cands.push(h.textContent);
+                  }
+                }
+                var pageSelectors = [
+                  '.itemDetailPage:not(.hide) h1.itemName',
+                  '.itemDetailPage:not(.hide) .nameContainer h1',
+                  '.itemDetailPage:not(.hide) .parentName',
+                  'h1.itemName',
+                  'h1.title',
+                  '.movie-title',
+                  '.episode-title',
+                  '.video-title',
+                  'main h1',
+                  'h1',
+                  'h2'
+                ];
+                for(var i = 0; i < pageSelectors.length; i++){
+                  var node = document.querySelector(pageSelectors[i]);
+                  if(node && node.offsetParent !== null){
+                    cands.push(node.textContent);
+                  }
+                }
+                var og = document.querySelector('meta[property="og:title"]');
+                if(og) cands.push(og.getAttribute('content'));
+                cands.push(document.title);
+                for(var j = 0; j < cands.length; j++){
+                  var t = cleanTxt(cands[j]);
+                  if(t && !isNoiseTitle(t)) return t.slice(0, 140);
+                }
+                return '';
+              }
+              window.__alkamelRefreshTitle = function(el){
+                try{
+                  var t = pickBestTitle(el || null);
+                  if(t){
+                    window.__alkamelLastTitle = t;
+                    if(window.AlkamelLoungeDownload && window.AlkamelLoungeDownload.updateContentTitle){
+                      window.AlkamelLoungeDownload.updateContentTitle(t);
+                    }
+                  }
+                  return t;
+                }catch(_e){ return ''; }
+              };
+              window.__alkamelRefreshTitle(null);
               if(window.__alkamelDlHook) return;
               window.__alkamelDlHook = true;
-              window.__alkamelFetchBlob = function(blobUrl, fileName, mimeHint){
+              window.__alkamelFetchBlob = function(blobUrl, fileName, mimeHint, titleHint){
                 if(!window.AlkamelLoungeDownload || !blobUrl) return;
+                var resolvedTitle = cleanTxt(titleHint || window.__alkamelLastTitle || pickBestTitle(null));
                 fetch(blobUrl).then(function(resp){
                   if(!resp.ok) throw new Error('HTTP ' + resp.status);
                   var headerType = resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '';
                   return resp.blob().then(function(blob){
                     var mime = (blob && blob.type) || headerType || mimeHint || 'application/octet-stream';
-                    var sid = window.AlkamelLoungeDownload.beginBlobDownload(fileName || '', mime);
+                    var sid = window.AlkamelLoungeDownload.beginBlobDownloadWithTitle
+                      ? window.AlkamelLoungeDownload.beginBlobDownloadWithTitle(fileName || '', mime, resolvedTitle)
+                      : window.AlkamelLoungeDownload.beginBlobDownload(fileName || '', mime);
                     if(!sid) return;
                     var chunkSize = 393216;
                     var offset = 0;
@@ -3218,23 +3332,33 @@ class MainActivity : Activity() {
                 if(!a || !a.href || !window.AlkamelLoungeDownload) return false;
                 var href = String(a.href || '').trim();
                 if(!href) return false;
+                var title = window.__alkamelRefreshTitle(a) || window.__alkamelLastTitle || '';
                 var hasDl = a.hasAttribute('download');
                 var name = hasDl ? (a.getAttribute('download') || '') : '';
                 if(href.indexOf('blob:') === 0){
-                  window.__alkamelFetchBlob(href, name, '');
+                  window.__alkamelFetchBlob(href, name, '', title);
                   return true;
                 }
                 if(href.indexOf('data:') === 0){
-                  window.AlkamelLoungeDownload.downloadUrl(href, name, '');
+                  if(window.AlkamelLoungeDownload.downloadUrlWithTitle){
+                    window.AlkamelLoungeDownload.downloadUrlWithTitle(href, name, '', title);
+                  } else {
+                    window.AlkamelLoungeDownload.downloadUrl(href, name, '');
+                  }
                   return true;
                 }
                 if(hasDl && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0)){
-                  window.AlkamelLoungeDownload.downloadUrl(href, name, '');
+                  if(window.AlkamelLoungeDownload.downloadUrlWithTitle){
+                    window.AlkamelLoungeDownload.downloadUrlWithTitle(href, name, '', title);
+                  } else {
+                    window.AlkamelLoungeDownload.downloadUrl(href, name, '');
+                  }
                   return true;
                 }
                 return false;
               }
               document.addEventListener('click', function(e){
+                window.__alkamelRefreshTitle(e.target);
                 var el = e.target;
                 while(el && el.tagName !== 'A'){ el = el.parentElement; }
                 if(el && handleAnchor(el)){
@@ -3256,16 +3380,34 @@ class MainActivity : Activity() {
         targetView: WebView?,
         blobUrl: String,
         suggestedName: String?,
-        mimeType: String?
+        mimeType: String?,
+        contentTitle: String? = null
     ) {
         val viewToUse = targetView ?: if (::web.isInitialized) web else return
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             injectLoungeDownloadHook(viewToUse)
             val js = "window.__alkamelFetchBlob && window.__alkamelFetchBlob(" +
-                "${JSONObject.quote(blobUrl)},${JSONObject.quote(suggestedName.orEmpty())},${JSONObject.quote(mimeType.orEmpty())});"
+                "${JSONObject.quote(blobUrl)},${JSONObject.quote(suggestedName.orEmpty())}," +
+                "${JSONObject.quote(mimeType.orEmpty())},${JSONObject.quote(contentTitle.orEmpty())});"
             viewToUse.evaluateJavascript(js, null)
         }
+    }
+
+    private fun resolveActiveContentTitle(
+        explicitTitle: String?,
+        sourceWebView: WebView?,
+        effectiveReferer: String?
+    ): String? {
+        val candidates = listOf(
+            explicitTitle,
+            lastLoungeContentTitle,
+            sourceWebView?.title,
+            if (::web.isInitialized && isLoungePage(effectiveReferer)) web.title else null
+        )
+        return candidates
+            .mapNotNull { it?.trim()?.takeIf { t -> t.isNotBlank() && !t.startsWith("http://", true) && !t.startsWith("https://", true) } }
+            .firstOrNull()
     }
 
     private fun handleWebDownload(
@@ -3275,6 +3417,7 @@ class MainActivity : Activity() {
         mimeType: String?,
         referer: String?,
         suggestedFileName: String? = null,
+        contentTitle: String? = null,
         sourceWebView: WebView? = null
     ) {
         showLoading(false)
@@ -3285,19 +3428,20 @@ class MainActivity : Activity() {
         } ?: lastLoadedWebUrl.takeIf {
             it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
         }
+        val effectiveTitle = resolveActiveContentTitle(contentTitle, sourceWebView, effectiveReferer)
 
         if (cleanUrl.startsWith("blob:", ignoreCase = true)) {
             requestDownloadNotificationsIfNeeded()
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
                 checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
             ) {
-                pendingBlobDownload = PendingBlobDownload(cleanUrl, suggestedFileName, mimeType)
+                pendingBlobDownload = PendingBlobDownload(cleanUrl, suggestedFileName, mimeType, effectiveTitle)
                 Toast.makeText(this, "يلزم منح إذن التخزين أولاً لحفظ الملفات في مجلد Downloads", Toast.LENGTH_LONG).show()
                 suppressNextBackgroundReset = true
                 requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), storagePermissionRequest)
                 return
             }
-            fetchBlobInWebView(sourceWebView, cleanUrl, suggestedFileName, mimeType)
+            fetchBlobInWebView(sourceWebView, cleanUrl, suggestedFileName, mimeType, effectiveTitle)
             return
         }
 
@@ -3308,13 +3452,13 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
                 checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
             ) {
-                pendingDataDownload = PendingDataDownload(cleanUrl, suggestedFileName, resolvedMime)
+                pendingDataDownload = PendingDataDownload(cleanUrl, suggestedFileName, resolvedMime, effectiveTitle)
                 Toast.makeText(this, "يلزم منح إذن التخزين أولاً لحفظ الملفات في مجلد Downloads", Toast.LENGTH_LONG).show()
                 suppressNextBackgroundReset = true
                 requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), storagePermissionRequest)
                 return
             }
-            downloadHelper.startBase64Download(cleanUrl, suggestedFileName, resolvedMime)
+            downloadHelper.startBase64Download(cleanUrl, suggestedFileName, resolvedMime, effectiveTitle)
             return
         }
 
@@ -3331,7 +3475,8 @@ class MainActivity : Activity() {
                 contentDisposition = contentDisposition,
                 mimeType = mimeType,
                 referer = effectiveReferer,
-                suggestedFileName = suggestedFileName
+                suggestedFileName = suggestedFileName,
+                contentTitle = effectiveTitle
             )
         )
     }
@@ -3351,6 +3496,7 @@ class MainActivity : Activity() {
                 )
                 return@runOnUiThread
             }
+            downloadDockCollapsed = false
             downloadHelper.startHttpDownload(request)
         }
     }
@@ -3377,13 +3523,17 @@ class MainActivity : Activity() {
             }
             is DirectDownloadHelper.DownloadEvent.Completed -> {
                 Toast.makeText(this, "اكتمل التنزيل في مجلد Downloads: ${event.fileName}", Toast.LENGTH_LONG).show()
-                showDownloadCompletedBanner(event.fileName, event.uri, event.mimeType)
+                downloadDockCollapsed = false
+                renderDownloadDock(downloadHelper.getTasksSnapshot())
             }
             is DirectDownloadHelper.DownloadEvent.Failed -> {
-                Toast.makeText(this, "فشل التنزيل (${event.fileName}): ${event.reason}", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "توقف التنزيل (${event.fileName}): ${event.reason}", Toast.LENGTH_LONG).show()
             }
             is DirectDownloadHelper.DownloadEvent.Notice -> {
                 Toast.makeText(this, event.message, Toast.LENGTH_LONG).show()
+            }
+            is DirectDownloadHelper.DownloadEvent.TasksChanged -> {
+                renderDownloadDock(event.tasks)
             }
         }
     }
@@ -3394,82 +3544,283 @@ class MainActivity : Activity() {
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(16).toFloat()
-            setColor(Color.rgb(11, 45, 74))
+            setColor(Color.rgb(9, 34, 58))
             setStroke(dp(1), Color.rgb(32, 214, 156))
         }
         return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             background = bg
-            elevation = dp(8).toFloat()
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            elevation = dp(10).toFloat()
+            setPadding(dp(12), dp(8), dp(12), dp(8))
 
-            val title = TextView(this@MainActivity).apply {
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                typeface = Typeface.DEFAULT_BOLD
-                maxLines = 2
+            val headerRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
             }
-            downloadBannerTitle = title
-
-            val openBtn = Button(this@MainActivity).apply {
-                text = "فتح الملف"
-                setTextColor(Color.rgb(4, 25, 42))
+            val headerTitle = TextView(this@MainActivity).apply {
+                text = "تنزيلات شبكة الكامل"
+                setTextColor(Color.rgb(160, 240, 214))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+            }
+            downloadDockHeader = headerTitle
+
+            val toggleBtn = Button(this@MainActivity).apply {
+                text = "تصغير"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 isAllCaps = false
-                minHeight = dp(48)
-                setPadding(dp(12), dp(4), dp(12), dp(4))
+                minHeight = dp(40)
+                setPadding(dp(10), dp(2), dp(10), dp(2))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(12).toFloat()
-                    setColor(Color.rgb(36, 210, 160))
+                    cornerRadius = dp(10).toFloat()
+                    setColor(Color.rgb(20, 62, 98))
                 }
-            }
-            downloadBannerOpenBtn = openBtn
-
-            val dismissBtn = Button(this@MainActivity).apply {
-                text = "✕"
-                contentDescription = "إغلاق إشعار التنزيل"
-                setTextColor(Color.rgb(200, 224, 240))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                isAllCaps = false
-                minHeight = dp(48)
-                minWidth = dp(44)
-                setBackgroundColor(Color.TRANSPARENT)
                 setOnClickListener {
-                    mainHandler.removeCallbacks(hideBannerRunnable)
-                    visibility = View.GONE
+                    downloadDockCollapsed = !downloadDockCollapsed
+                    renderDownloadDock(downloadHelper.getTasksSnapshot())
                 }
             }
+            downloadDockToggleBtn = toggleBtn
 
-            addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            headerRow.addView(headerTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(8)
             })
-            addView(openBtn, LinearLayout.LayoutParams(
+            headerRow.addView(toggleBtn, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ))
-            addView(dismissBtn, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
+
+            val listContainer = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+            }
+            downloadDockList = listContainer
+
+            val scroll = android.widget.ScrollView(this@MainActivity).apply {
+                isFillViewport = false
+                addView(listContainer, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                ))
+            }
+
+            addView(headerRow, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ))
+            addView(scroll, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(6)
+            })
         }
     }
 
-    private fun showDownloadCompletedBanner(fileName: String, uri: Uri, mimeType: String) {
-        if (!::downloadBanner.isInitialized) return
-        downloadBannerTitle?.text = "✓ اكتمل التنزيل: $fileName"
-        downloadBannerOpenBtn?.setOnClickListener {
-            mainHandler.removeCallbacks(hideBannerRunnable)
+    private fun renderDownloadDock(tasks: List<DirectDownloadHelper.DownloadTaskSnapshot>) {
+        if (!::downloadBanner.isInitialized || isFinishing || isDestroyed) return
+        val visibleTasks = tasks.filter { it.status != DirectDownloadHelper.TaskStatus.CANCELED }
+        if (visibleTasks.isEmpty()) {
             downloadBanner.visibility = View.GONE
-            openDownloadedFile(uri, mimeType)
+            return
         }
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+
+        val activeCount = visibleTasks.count { it.status == DirectDownloadHelper.TaskStatus.DOWNLOADING }
+        val pausedCount = visibleTasks.count { it.status == DirectDownloadHelper.TaskStatus.PAUSED }
+        val primary = visibleTasks.first()
+        val summary = when {
+            activeCount > 0 -> {
+                val pct = primary.progressPercent
+                if (pct >= 0) "جارٍ التنزيل ($activeCount) • $pct%" else "جارٍ التنزيل ($activeCount)"
+            }
+            pausedCount > 0 -> "تنزيلات متوقفة مؤقتاً ($pausedCount)"
+            else -> "تنزيلات شبكة الكامل (${visibleTasks.size})"
+        }
+        downloadDockHeader?.text = summary
+        downloadDockToggleBtn?.text = if (downloadDockCollapsed) "عرض" else "تصغير"
+
+        val listContainer = downloadDockList ?: return
+        listContainer.removeAllViews()
+        listContainer.visibility = if (downloadDockCollapsed) View.GONE else View.VISIBLE
+
+        if (!downloadDockCollapsed) {
+            val capped = visibleTasks.take(3)
+            for (task in capped) {
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutDirection = View.LAYOUT_DIRECTION_RTL
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(12).toFloat()
+                        setColor(Color.rgb(14, 48, 79))
+                    }
+                }
+
+                val nameTv = TextView(this).apply {
+                    text = task.fileName
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                }
+
+                val progressText = when (task.status) {
+                    DirectDownloadHelper.TaskStatus.DOWNLOADING -> {
+                        val sizeText = if (task.totalBytes > 0L) {
+                            "${DirectDownloadHelper.formatByteSize(task.downloadedBytes)} / ${DirectDownloadHelper.formatByteSize(task.totalBytes)}"
+                        } else {
+                            DirectDownloadHelper.formatByteSize(task.downloadedBytes)
+                        }
+                        if (task.progressPercent >= 0) "جارٍ التنزيل • ${task.progressPercent}% ($sizeText)" else "جارٍ التنزيل • $sizeText"
+                    }
+                    DirectDownloadHelper.TaskStatus.PAUSED -> {
+                        val sizeText = if (task.totalBytes > 0L) {
+                            "${DirectDownloadHelper.formatByteSize(task.downloadedBytes)} / ${DirectDownloadHelper.formatByteSize(task.totalBytes)}"
+                        } else {
+                            DirectDownloadHelper.formatByteSize(task.downloadedBytes)
+                        }
+                        if (task.progressPercent >= 0) "متوقف مؤقتاً • ${task.progressPercent}% ($sizeText)" else "متوقف مؤقتاً • $sizeText"
+                    }
+                    DirectDownloadHelper.TaskStatus.FAILED -> {
+                        "توقف: ${task.errorMessage ?: "تعذر الإكمال"} • ${DirectDownloadHelper.formatByteSize(task.downloadedBytes)}"
+                    }
+                    DirectDownloadHelper.TaskStatus.COMPLETED -> {
+                        "✓ اكتمل في Downloads (${DirectDownloadHelper.formatByteSize(task.totalBytes.coerceAtLeast(task.downloadedBytes))})"
+                    }
+                    DirectDownloadHelper.TaskStatus.CANCELED -> ""
+                }
+
+                val statusTv = TextView(this).apply {
+                    text = progressText
+                    setTextColor(
+                        when (task.status) {
+                            DirectDownloadHelper.TaskStatus.COMPLETED -> Color.rgb(100, 240, 188)
+                            DirectDownloadHelper.TaskStatus.FAILED -> Color.rgb(255, 168, 168)
+                            DirectDownloadHelper.TaskStatus.PAUSED -> Color.rgb(255, 218, 130)
+                            else -> Color.rgb(198, 226, 246)
+                        }
+                    )
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    maxLines = 2
+                }
+
+                card.addView(nameTv)
+                card.addView(statusTv, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(2) })
+
+                if (task.status == DirectDownloadHelper.TaskStatus.DOWNLOADING || task.status == DirectDownloadHelper.TaskStatus.PAUSED) {
+                    val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                        max = 100
+                        isIndeterminate = task.status == DirectDownloadHelper.TaskStatus.DOWNLOADING && task.progressPercent < 0
+                        if (task.progressPercent >= 0) progress = task.progressPercent
+                    }
+                    card.addView(bar, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        dp(8)
+                    ).apply { topMargin = dp(4) })
+                }
+
+                val actionsRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutDirection = View.LAYOUT_DIRECTION_RTL
+                }
+
+                fun makeActionBtn(label: String, bgColor: Int, textColor: Int, onClick: () -> Unit): Button {
+                    return Button(this).apply {
+                        text = label
+                        setTextColor(textColor)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        typeface = Typeface.DEFAULT_BOLD
+                        isAllCaps = false
+                        minHeight = dp(42)
+                        setPadding(dp(12), dp(2), dp(12), dp(2))
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dp(10).toFloat()
+                            setColor(bgColor)
+                        }
+                        setOnClickListener { onClick() }
+                    }
+                }
+
+                when (task.status) {
+                    DirectDownloadHelper.TaskStatus.DOWNLOADING -> {
+                        actionsRow.addView(
+                            makeActionBtn("إيقاف مؤقت", Color.rgb(245, 184, 65), Color.rgb(18, 26, 36)) {
+                                downloadHelper.pauseDownload(task.id)
+                            },
+                            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                                marginEnd = dp(8)
+                            }
+                        )
+                        actionsRow.addView(
+                            makeActionBtn("إلغاء", Color.rgb(176, 56, 68), Color.WHITE) {
+                                downloadHelper.cancelDownload(task.id)
+                            }
+                        )
+                    }
+                    DirectDownloadHelper.TaskStatus.PAUSED, DirectDownloadHelper.TaskStatus.FAILED -> {
+                        actionsRow.addView(
+                            makeActionBtn("استئناف", Color.rgb(36, 210, 160), Color.rgb(4, 25, 42)) {
+                                downloadHelper.resumeDownload(task.id)
+                            },
+                            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                                marginEnd = dp(8)
+                            }
+                        )
+                        actionsRow.addView(
+                            makeActionBtn("إلغاء", Color.rgb(176, 56, 68), Color.WHITE) {
+                                downloadHelper.cancelDownload(task.id)
+                            }
+                        )
+                    }
+                    DirectDownloadHelper.TaskStatus.COMPLETED -> {
+                        val savedUri = task.savedUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                        if (savedUri != null) {
+                            actionsRow.addView(
+                                makeActionBtn("فتح الملف", Color.rgb(36, 210, 160), Color.rgb(4, 25, 42)) {
+                                    openDownloadedFile(savedUri, task.mimeType)
+                                },
+                                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                                    marginEnd = dp(8)
+                                }
+                            )
+                        }
+                        actionsRow.addView(
+                            makeActionBtn("إخفاء", Color.rgb(26, 70, 108), Color.WHITE) {
+                                downloadHelper.dismissTask(task.id)
+                            }
+                        )
+                    }
+                    DirectDownloadHelper.TaskStatus.CANCELED -> Unit
+                }
+
+                card.addView(actionsRow, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) })
+
+                listContainer.addView(card, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) })
+            }
+        }
+
         downloadBanner.visibility = View.VISIBLE
         downloadBanner.bringToFront()
-        mainHandler.removeCallbacks(hideBannerRunnable)
-        mainHandler.postDelayed(hideBannerRunnable, 9000L)
     }
 
     private fun openDownloadedFile(uri: Uri, mimeType: String) {
@@ -3830,7 +4181,7 @@ class MainActivity : Activity() {
             chatExecutor.shutdownNow()
             chatSendExecutor.shutdownNow()
         }
-        if (::downloadHelper.isInitialized) downloadHelper.shutdown()
+        if (::downloadHelper.isInitialized) downloadHelper.shutdown(isAppExiting = isFinishing)
         networkGuard.shutdownNow()
         if (::hdPlayerOverlay.isInitialized) hdPlayerOverlay.destroy()
         if (::competitionOverlay.isInitialized) competitionOverlay.destroy()

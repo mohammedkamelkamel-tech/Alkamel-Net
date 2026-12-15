@@ -121,6 +121,16 @@
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
+        <receiver
+            android:name=".DownloadActionReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.alkamel.network.action.DOWNLOAD_PAUSE" />
+                <action android:name="com.alkamel.network.action.DOWNLOAD_RESUME" />
+                <action android:name="com.alkamel.network.action.DOWNLOAD_CANCEL" />
+            </intent-filter>
+        </receiver>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
