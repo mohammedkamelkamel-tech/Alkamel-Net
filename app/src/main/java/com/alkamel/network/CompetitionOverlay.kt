@@ -607,7 +607,7 @@ class CompetitionOverlay(
                 if(!window.AndroidBridge)return;
                 var sentStructured=false;
                 if(typeof window.AndroidBridge.syncCompetitionSchedule==='function'){
-                  var candidates=['competitionSchedule','contestSchedule','questionSchedule','dailyQuestions','questions','QUESTIONS','schedule','SCHEDULE','rounds','ROUNDS','slots','SLOTS','times','TIMES','startTimes','START_TIMES'];
+                  var candidates=['competitionSchedule','contestSchedule','questionSchedule','startTimes','START_TIMES','schedule','SCHEDULE','slots','SLOTS','times','TIMES','dailyQuestions','rounds','ROUNDS','questions','QUESTIONS'];
                   for(var i=0;i<candidates.length;i++){
                     var v=window[candidates[i]];
                     if(Array.isArray(v)&&v.length>0){
@@ -615,29 +615,35 @@ class CompetitionOverlay(
                       sentStructured=true;
                       break;
                     }
-                    if(v&&typeof v==='object'&&(Array.isArray(v.questions)||Array.isArray(v.schedule)||Array.isArray(v.slots)||Array.isArray(v.rounds)||Array.isArray(v.times))){
+                    if(v&&typeof v==='object'&&(Array.isArray(v.schedule)||Array.isArray(v.startTimes)||Array.isArray(v.slots)||Array.isArray(v.times)||Array.isArray(v.rounds)||Array.isArray(v.questions))){
                       window.AndroidBridge.syncCompetitionSchedule(JSON.stringify(v));
                       sentStructured=true;
                       break;
                     }
                   }
                   if(!sentStructured){
-                    var els=document.querySelectorAll('[data-start-time],[data-starttime],[data-time],[data-start-hour],[data-hour],[data-start],[data-open-time]');
+                    var els=document.querySelectorAll('[data-start-time],[data-starttime],[data-open-time],[data-start-hour],[data-question-time],[data-schedule-time],[data-time],[data-hour],[data-start]');
                     if(els&&els.length>0){
+                      var noiseRe=/countdown|timer|clock|remaining|elapsed|current-?time|winner|leaderboard|score|footer/i;
                       var list=[];
                       for(var j=0;j<els.length;j++){
                         var el=els[j];
+                        var hasStrong=el.hasAttribute('data-start-time')||el.hasAttribute('data-starttime')||el.hasAttribute('data-open-time')||el.hasAttribute('data-start-hour')||el.hasAttribute('data-question-time')||el.hasAttribute('data-schedule-time');
+                        var sig=(el.id||'')+' '+(el.className||'');
+                        if(!hasStrong&&noiseRe.test(sig))continue;
                         list.push({
-                          id:el.getAttribute('data-question-id')||el.getAttribute('data-id')||el.id||('q'+(j+1)),
-                          title:el.getAttribute('data-title')||el.getAttribute('data-label')||('السؤال '+(j+1)),
-                          startTime:el.getAttribute('data-start-time')||el.getAttribute('data-starttime')||el.getAttribute('data-time')||el.getAttribute('data-start')||el.getAttribute('data-open-time')||'',
+                          id:el.getAttribute('data-question-id')||el.getAttribute('data-id')||'',
+                          title:el.getAttribute('data-title')||el.getAttribute('data-label')||'',
+                          startTime:el.getAttribute('data-start-time')||el.getAttribute('data-starttime')||el.getAttribute('data-open-time')||el.getAttribute('data-question-time')||el.getAttribute('data-schedule-time')||el.getAttribute('data-time')||el.getAttribute('data-start')||'',
                           startHour:el.getAttribute('data-start-hour')||el.getAttribute('data-hour')||'',
                           startMinute:el.getAttribute('data-start-minute')||el.getAttribute('data-minute')||'',
                           date:el.getAttribute('data-date')||''
                         });
                       }
-                      window.AndroidBridge.syncCompetitionSchedule(JSON.stringify(list));
-                      sentStructured=true;
+                      if(list.length>0){
+                        window.AndroidBridge.syncCompetitionSchedule(JSON.stringify(list));
+                        sentStructured=true;
+                      }
                     }
                   }
                 }

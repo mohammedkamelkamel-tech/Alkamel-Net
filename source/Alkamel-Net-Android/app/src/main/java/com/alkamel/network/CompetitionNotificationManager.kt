@@ -8,6 +8,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.RingtoneManager
@@ -26,18 +27,21 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Dynamically reads competition question start times ONLY from http://k.net/competition.html
- * without hardcoding fixed hours, question durations, or countdown timers in app code.
+ * Dynamically reads real competition question start times ONLY from http://k.net/competition.html
+ * without hardcoding fixed hours, question spans, or countdown timers in app code.
  *
- * Key reliability guarantees:
+ * Anti-spam and reliability guarantees:
  * 1. Binds HTTP fetch to the active Wi-Fi network first (falling back to default network) so
  *    dual-network devices (Wi-Fi + Cellular) always reach http://k.net/competition.html.
- * 2. Parses start times across JSON, HTML data-* attributes, inline JS (objects with nested
- *    braces, const/let arrays, maps, setHours), and visible Arabic/English text (12h/24h,
- *    Arabic-Indic digits, Arabic ordinal hours, tables/cards).
- * 3. Schedules wakeup alarms via AlarmManager so start notifications fire on time even when
- *    the app is closed, in Doze mode, or ChatKeepAliveService is not running.
- * 4. Deduplicates strictly per (date + slotId + startMinuteOfDay) and logs clear diagnostics.
+ * 2. Extracts ONLY explicit question start-time entries (structured JSON, schedule data-* attrs,
+ *    validated JS schedule declarations, or explicit question-schedule lines) and ignores random
+ *    numbers, countdown timers, IPs, decimals, winner lists, and unrelated tables.
+ * 3. Collapses multi-day question banks strictly by (date + startMinuteOfDay) so each unique
+ *    start time of the day maps to a single clean daily slot (never fake indices like #15/#45/#90).
+ * 4. Enforces a synchronized, persistently committed local deduplication lock keyed by BOTH
+ *    (date + startMinuteOfDay) AND (date + realQuestionKey), plus deterministic notification IDs
+ *    so at most ONE notification can ever fire per scheduled start time or question per day.
+ * 5. Cancels all accumulated/legacy AlarmManager wakeups before scheduling clean upcoming alarms.
  */
 object CompetitionNotificationManager {
 
@@ -49,6 +53,7 @@ object CompetitionNotificationManager {
     private const val EXTRA_ALARM_SLOT_TITLE = "alkamel_comp_slot_title"
     private const val EXTRA_ALARM_START_MIN = "alkamel_comp_start_min"
     private const val EXTRA_ALARM_DATE = "alkamel_comp_date"
+    private const val EXTRA_ALARM_QUESTION_KEY = "alkamel_comp_q_key"
 
     private const val TAG = "AlkamelNet-Competition"
     private const val PREFS_NAME = "alkamel_competition_notifications"
@@ -57,30 +62,42 @@ object CompetitionNotificationManager {
     private const val KEY_LAST_FETCH_MS = "last_fetch_ms"
     private const val KEY_SCHEDULED_ALARM_CODES = "scheduled_alarm_codes"
     private const val KEY_LAST_DIAGNOSTIC = "last_diagnostic"
+    private const val KEY_SCHEDULE_SCHEMA_VERSION = "schedule_schema_version"
 
+    private const val CURRENT_SCHEDULE_SCHEMA_VERSION = 2
     private const val NOTIFICATION_BASE_ID = 52400
     private const val ALARM_REQUEST_BASE = 62400
-    // Arrival window purely to ensure slight Doze drift or late Wi-Fi reconnect still delivers
-    // the start alert once; never models or enforces question duration.
+    private const val LEGACY_ALARM_SWEEP_COUNT = 260
+    private const val MAX_DAILY_SLOTS_STRUCTURED = 16
+    private const val MAX_DAILY_SLOTS_TEXT = 10
+    private const val MAX_UPCOMING_ALARMS = 12
+    // Arrival tolerance solely handles brief Doze drift or late Wi-Fi reconnect; never models timers.
     private const val START_ARRIVAL_TOLERANCE_MINUTES = 15
     private const val FORCE_FETCH_MIN_GAP_MS = 5_000L
     private const val PERIODIC_FETCH_GAP_MS = 45_000L
-    private const val MAX_STORED_NOTIFIED_KEYS = 100
+    private const val MAX_STORED_NOTIFIED_KEYS = 240
+
+    private val stateLock = Any()
+    private val inProcessNotifiedKeys = HashSet<String>()
 
     data class ScheduledSlot(
         val id: String,
         val title: String,
         val startMinuteOfDay: Int,
         val specificDate: String? = null,
-        val displayTime: String = ""
+        val displayTime: String = "",
+        val realQuestionKey: String? = null,
+        val hasExplicitTitle: Boolean = false
     )
 
     /**
-     * Ensures the high-importance competition notification channel exists with sound & vibration.
+     * Ensures the high-importance competition notification channel exists with sound & vibration,
+     * and migrates/cleans any stale accumulated alarms from earlier versions.
      */
     fun ensureNotificationChannel(context: Context) {
+        val appContext = context.applicationContext
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
             val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             val audioAttrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION)
@@ -99,27 +116,37 @@ object CompetitionNotificationManager {
             }
             manager.createNotificationChannel(channel)
         }
+        ensureSchemaMigrated(appContext)
     }
 
     /**
-     * Refreshes question start times from http://k.net/competition.html when due, updates
-     * AlarmManager schedules, and immediately fires any start notification whose time has arrived.
+     * Refreshes question start times from http://k.net/competition.html when due, cancels stale
+     * alarms, schedules clean upcoming alarms, and fires at most one notification per due slot.
      */
     fun syncAndCheckNotifications(context: Context, forceFetch: Boolean = false) {
         val appContext = context.applicationContext
         ensureNotificationChannel(appContext)
-        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val nowMs = System.currentTimeMillis()
-        val lastFetch = prefs.getLong(KEY_LAST_FETCH_MS, 0L)
-        val minGap = if (forceFetch) FORCE_FETCH_MIN_GAP_MS else PERIODIC_FETCH_GAP_MS
+        val shouldFetch = synchronized(stateLock) {
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val lastFetch = prefs.getLong(KEY_LAST_FETCH_MS, 0L)
+            val minGap = if (forceFetch) FORCE_FETCH_MIN_GAP_MS else PERIODIC_FETCH_GAP_MS
+            if ((nowMs - lastFetch) >= minGap) {
+                prefs.edit().putLong(KEY_LAST_FETCH_MS, nowMs).apply()
+                true
+            } else {
+                false
+            }
+        }
 
-        if ((nowMs - lastFetch) >= minGap) {
-            prefs.edit().putLong(KEY_LAST_FETCH_MS, nowMs).apply()
+        if (shouldFetch) {
             fetchLiveStartTimes(appContext, nowMs)
         } else {
-            val cached = loadCachedSchedule(appContext)
-            if (cached.isNotEmpty()) {
-                scheduleUpcomingAlarms(appContext, cached, nowMs)
+            synchronized(stateLock) {
+                val cached = loadCachedScheduleLocked(appContext, nowMs)
+                if (cached.isNotEmpty()) {
+                    scheduleUpcomingAlarmsLocked(appContext, cached, nowMs)
+                }
             }
         }
 
@@ -128,19 +155,22 @@ object CompetitionNotificationManager {
 
     /**
      * Accepts dynamic start-time schedule JSON reported directly from http://k.net/competition.html
-     * (via AndroidBridge.syncCompetitionSchedule), updates alarms, and evaluates immediately.
+     * (via AndroidBridge.syncCompetitionSchedule), deduplicates strictly, updates alarms, and evaluates.
      */
     fun ingestScheduleFromWeb(context: Context, rawJson: String) {
         if (rawJson.isBlank()) return
         val appContext = context.applicationContext
+        ensureNotificationChannel(appContext)
         val nowMs = System.currentTimeMillis()
-        val parsed = parseScheduleJson(rawJson)
-        Log.i(TAG, "Bridge JSON received (${rawJson.length} chars) -> parsed ${parsed.size} slot(s): ${formatSlotsForLog(parsed)}")
+        val parsed = parseScheduleJson(rawJson, nowMs)
+        Log.i(TAG, "Bridge JSON received (${rawJson.length} chars) -> parsed ${parsed.size} unique slot(s): ${formatSlotsForLog(parsed)}")
         if (parsed.isNotEmpty()) {
-            saveCachedSchedule(appContext, parsed)
-            recordDiagnostic(appContext, "web-json: extracted=${parsed.size} ${formatSlotsForLog(parsed)}")
-            scheduleUpcomingAlarms(appContext, parsed, nowMs)
-            evaluateStartTimes(appContext, nowMs)
+            synchronized(stateLock) {
+                saveCachedScheduleLocked(appContext, parsed)
+                recordDiagnosticLocked(appContext, "web-json: extracted=${parsed.size} ${formatSlotsForLog(parsed)}")
+                scheduleUpcomingAlarmsLocked(appContext, parsed, nowMs)
+                evaluateStartTimesLocked(appContext, nowMs)
+            }
         }
     }
 
@@ -151,14 +181,17 @@ object CompetitionNotificationManager {
     fun ingestRenderedPageFromWeb(context: Context, htmlOrText: String) {
         if (htmlOrText.isBlank()) return
         val appContext = context.applicationContext
+        ensureNotificationChannel(appContext)
         val nowMs = System.currentTimeMillis()
-        val parsed = parseScheduleFromSource(htmlOrText)
-        Log.i(TAG, "WebView rendered page inspected (${htmlOrText.length} chars) -> parsed ${parsed.size} slot(s): ${formatSlotsForLog(parsed)}")
+        val parsed = parseScheduleFromSource(htmlOrText, nowMs)
+        Log.i(TAG, "WebView rendered page inspected (${htmlOrText.length} chars) -> parsed ${parsed.size} unique slot(s): ${formatSlotsForLog(parsed)}")
         if (parsed.isNotEmpty()) {
-            saveCachedSchedule(appContext, parsed)
-            recordDiagnostic(appContext, "web-dom: extracted=${parsed.size} ${formatSlotsForLog(parsed)}")
-            scheduleUpcomingAlarms(appContext, parsed, nowMs)
-            evaluateStartTimes(appContext, nowMs)
+            synchronized(stateLock) {
+                saveCachedScheduleLocked(appContext, parsed)
+                recordDiagnosticLocked(appContext, "web-dom: extracted=${parsed.size} ${formatSlotsForLog(parsed)}")
+                scheduleUpcomingAlarmsLocked(appContext, parsed, nowMs)
+                evaluateStartTimesLocked(appContext, nowMs)
+            }
         }
     }
 
@@ -173,30 +206,73 @@ object CompetitionNotificationManager {
         val slotTitle = intent.getStringExtra(EXTRA_ALARM_SLOT_TITLE).orEmpty()
         val startMin = intent.getIntExtra(EXTRA_ALARM_START_MIN, -1)
         val alarmDate = intent.getStringExtra(EXTRA_ALARM_DATE).orEmpty().ifBlank { todayIsoDate(nowMs) }
+        val questionKey = intent.getStringExtra(EXTRA_ALARM_QUESTION_KEY)?.takeIf { it.isNotBlank() }
 
         Log.i(TAG, "Alarm received: id=$slotId title=$slotTitle startMin=$startMin date=$alarmDate")
-        if (slotId.isNotBlank() && startMin in 0 until 1440) {
-            val slot = ScheduledSlot(
-                id = slotId,
-                title = slotTitle.ifBlank { "سؤال المسابقة" },
-                startMinuteOfDay = startMin,
-                specificDate = alarmDate,
-                displayTime = formatDisplayTime(startMin)
-            )
-            // Refresh live page first if reachable so a cancelled/rescheduled time doesn't fire stale
-            val fetched = fetchLiveStartTimes(appContext, nowMs)
-            if (fetched != null) {
-                evaluateStartTimes(appContext, nowMs)
-            } else {
-                // Network temporarily asleep during Doze: trust the scheduled alarm slot directly
-                fireSlotIfNotNotified(appContext, slot, alarmDate, slotIndex = 0)
-                val cached = loadCachedSchedule(appContext)
-                if (cached.isNotEmpty()) {
-                    scheduleUpcomingAlarms(appContext, cached, nowMs)
-                }
-            }
-        } else {
+        if (startMin !in 0 until 1440) {
             syncAndCheckNotifications(appContext, forceFetch = true)
+            return
+        }
+
+        // Fast-path dedup check BEFORE any network fetch so duplicate/stale alarms exit immediately.
+        val alreadyHandled = synchronized(stateLock) {
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val timeKey = buildTimeDedupKey(alarmDate, startMin)
+            val qKey = questionKey?.let { buildQuestionDedupKey(alarmDate, it) }
+            isKeyNotifiedLocked(prefs, timeKey) || (qKey != null && isKeyNotifiedLocked(prefs, qKey))
+        }
+        if (alreadyHandled) {
+            Log.i(TAG, "Ignoring duplicate alarm for date=$alarmDate startMin=$startMin (already notified)")
+            return
+        }
+
+        // Reject wildly stale alarms from hours ago.
+        val calNow = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val expectedStartMs = computeLocalMillisForDateAndMinute(alarmDate, startMin, calNow)
+        if (expectedStartMs != null) {
+            val driftMs = nowMs - expectedStartMs
+            val maxLateMs = START_ARRIVAL_TOLERANCE_MINUTES * 60_000L
+            if (driftMs < -120_000L || driftMs > maxLateMs) {
+                Log.i(TAG, "Ignoring out-of-window alarm for date=$alarmDate startMin=$startMin (driftMs=$driftMs)")
+                syncAndCheckNotifications(appContext, forceFetch = true)
+                return
+            }
+        }
+
+        // Refresh live page first if reachable so cancelled/updated times never fire stale alerts.
+        val fetched = fetchLiveStartTimes(appContext, nowMs)
+        synchronized(stateLock) {
+            if (fetched != null && fetched.isNotEmpty()) {
+                evaluateStartTimesLocked(appContext, nowMs)
+                return
+            }
+
+            // Network temporarily unreachable during Doze: validate against normalized cached schedule.
+            val cached = loadCachedScheduleLocked(appContext, nowMs)
+            val matchingCached = cached.firstOrNull { candidate ->
+                candidate.startMinuteOfDay == startMin &&
+                    (candidate.specificDate.isNullOrBlank() || candidate.specificDate == alarmDate)
+            }
+            if (matchingCached != null) {
+                fireSlotIfNotNotifiedLocked(appContext, matchingCached, alarmDate)
+                scheduleUpcomingAlarmsLocked(appContext, cached, nowMs)
+            } else if (cached.isEmpty()) {
+                // Only if no cache exists at all, fire once with a sanitized title (never fake high numbers).
+                val safeTitle = sanitizeFallbackAlarmTitle(slotTitle)
+                val fallbackSlot = ScheduledSlot(
+                    id = "slot_$startMin",
+                    title = safeTitle,
+                    startMinuteOfDay = startMin,
+                    specificDate = alarmDate,
+                    displayTime = formatDisplayTime(startMin),
+                    realQuestionKey = questionKey,
+                    hasExplicitTitle = false
+                )
+                fireSlotIfNotNotifiedLocked(appContext, fallbackSlot, alarmDate)
+            } else {
+                Log.i(TAG, "Dropping stale alarm startMin=$startMin not present in current schedule")
+                scheduleUpcomingAlarmsLocked(appContext, cached, nowMs)
+            }
         }
     }
 
@@ -205,11 +281,16 @@ object CompetitionNotificationManager {
      */
     fun rescheduleCachedAlarms(context: Context) {
         val appContext = context.applicationContext
-        val cached = loadCachedSchedule(appContext)
-        if (cached.isNotEmpty()) {
-            val nowMs = System.currentTimeMillis()
-            scheduleUpcomingAlarms(appContext, cached, nowMs)
-            evaluateStartTimes(appContext, nowMs)
+        ensureNotificationChannel(appContext)
+        val nowMs = System.currentTimeMillis()
+        synchronized(stateLock) {
+            val cached = loadCachedScheduleLocked(appContext, nowMs)
+            if (cached.isNotEmpty()) {
+                scheduleUpcomingAlarmsLocked(appContext, cached, nowMs)
+                evaluateStartTimesLocked(appContext, nowMs)
+            } else {
+                cancelAllCompetitionAlarmsLocked(appContext)
+            }
         }
     }
 
@@ -220,28 +301,56 @@ object CompetitionNotificationManager {
             .orEmpty()
     }
 
+    /**
+     * One-time upgrade cleanup: cancels all accumulated legacy alarms (e.g. 90+ alarms from a
+     * multi-day question bank) and normalizes any previously cached schedule immediately.
+     */
+    private fun ensureSchemaMigrated(context: Context) {
+        synchronized(stateLock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedVersion = prefs.getInt(KEY_SCHEDULE_SCHEMA_VERSION, 1)
+            if (savedVersion >= CURRENT_SCHEDULE_SCHEMA_VERSION) return
+
+            Log.i(TAG, "Migrating competition notification schema v$savedVersion -> v$CURRENT_SCHEDULE_SCHEMA_VERSION; sweeping legacy alarms")
+            cancelAllCompetitionAlarmsLocked(context, sweepLegacyRange = true)
+
+            val nowMs = System.currentTimeMillis()
+            val cleaned = loadCachedScheduleLocked(context, nowMs)
+            saveCachedScheduleLocked(context, cleaned)
+            if (cleaned.isNotEmpty()) {
+                scheduleUpcomingAlarmsLocked(context, cleaned, nowMs)
+            }
+            prefs.edit()
+                .putInt(KEY_SCHEDULE_SCHEMA_VERSION, CURRENT_SCHEDULE_SCHEMA_VERSION)
+                .commit()
+        }
+    }
+
     private fun fetchLiveStartTimes(context: Context, nowMs: Long): List<ScheduledSlot>? {
         val fetchResult = httpGetNoCache(context, CompetitionOverlay.COMPETITION_URL)
         if (fetchResult == null) {
             Log.w(TAG, "Fetch FAILED for ${CompetitionOverlay.COMPETITION_URL} (unreachable or non-2xx)")
-            recordDiagnostic(context, "fetch-failed@${formatTimestamp(nowMs)}")
+            synchronized(stateLock) {
+                recordDiagnosticLocked(context, "fetch-failed@${formatTimestamp(nowMs)}")
+            }
             return null
         }
 
         val (html, routeLabel, statusCode) = fetchResult
-        val parsed = parseScheduleFromSource(html)
+        val parsed = parseScheduleFromSource(html, nowMs)
         Log.i(
             TAG,
-            "Fetched ${CompetitionOverlay.COMPETITION_URL} via $routeLabel (HTTP $statusCode, ${html.length} chars) -> extracted ${parsed.size} slot(s): ${formatSlotsForLog(parsed)}"
+            "Fetched ${CompetitionOverlay.COMPETITION_URL} via $routeLabel (HTTP $statusCode, ${html.length} chars) -> extracted ${parsed.size} unique slot(s): ${formatSlotsForLog(parsed)}"
         )
-        recordDiagnostic(
-            context,
-            "fetch-ok@$routeLabel HTTP=$statusCode bytes=${html.length} extracted=${parsed.size} ${formatSlotsForLog(parsed)}"
-        )
-
-        if (parsed.isNotEmpty()) {
-            saveCachedSchedule(context, parsed)
-            scheduleUpcomingAlarms(context, parsed, nowMs)
+        synchronized(stateLock) {
+            recordDiagnosticLocked(
+                context,
+                "fetch-ok@$routeLabel HTTP=$statusCode bytes=${html.length} extracted=${parsed.size} ${formatSlotsForLog(parsed)}"
+            )
+            if (parsed.isNotEmpty()) {
+                saveCachedScheduleLocked(context, parsed)
+                scheduleUpcomingAlarmsLocked(context, parsed, nowMs)
+            }
         }
         return parsed
     }
@@ -309,13 +418,16 @@ object CompetitionNotificationManager {
         }
     }
 
-    internal fun parseScheduleFromSource(rawText: String): List<ScheduledSlot> {
+    internal fun parseScheduleFromSource(
+        rawText: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<ScheduledSlot> {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return emptyList()
 
         // 1. Direct JSON array/object (e.g. from JS bridge)
         if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
-            val fromJson = parseScheduleJson(trimmed)
+            val fromJson = parseScheduleJson(trimmed, nowMs)
             if (fromJson.isNotEmpty()) return fromJson
         }
 
@@ -325,23 +437,26 @@ object CompetitionNotificationManager {
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
         for (match in jsonScriptRegex.findAll(trimmed)) {
-            val fromEmbedded = parseScheduleJson(match.groupValues[1])
+            val fromEmbedded = parseScheduleJson(match.groupValues[1], nowMs)
             if (fromEmbedded.isNotEmpty()) return fromEmbedded
         }
 
-        // 3. HTML data-* attributes (data-start-time / data-time / data-start-hour / data-start)
-        val fromDataAttrs = parseDataAttributes(trimmed)
+        // 3. Explicit HTML data-* attributes on schedule/question elements
+        val fromDataAttrs = parseDataAttributes(trimmed, nowMs)
         if (fromDataAttrs.isNotEmpty()) return fromDataAttrs
 
-        // 4. Inline <script> schedules: brace-balanced JS objects, time/hour arrays, maps, setHours
-        val fromScripts = parseInlineScripts(trimmed)
+        // 4. Inline <script> schedule declarations (arrays, objects, maps, guarded setHours)
+        val fromScripts = parseInlineScripts(trimmed, nowMs)
         if (fromScripts.isNotEmpty()) return fromScripts
 
-        // 5. Visible HTML/Arabic/English schedule text (cards, tables, headings, countdown text)
-        return parseTextSchedule(trimmed)
+        // 5. Explicit question-schedule lines in visible HTML text (no random page-wide numbers)
+        return parseTextSchedule(trimmed, nowMs)
     }
 
-    internal fun parseScheduleJson(rawJson: String): List<ScheduledSlot> {
+    internal fun parseScheduleJson(
+        rawJson: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<ScheduledSlot> {
         val trimmed = rawJson.trim()
         if (trimmed.isEmpty()) return emptyList()
         val parsedTop: Any = try {
@@ -358,13 +473,13 @@ object CompetitionNotificationManager {
         when (parsedTop) {
             is JSONArray -> parseJsonArrayInto(parsedTop, slots)
             is JSONObject -> {
-                val nestedArray = parsedTop.optJSONArray("questions")
-                    ?: parsedTop.optJSONArray("schedule")
-                    ?: parsedTop.optJSONArray("slots")
-                    ?: parsedTop.optJSONArray("rounds")
-                    ?: parsedTop.optJSONArray("items")
-                    ?: parsedTop.optJSONArray("times")
+                val nestedArray = parsedTop.optJSONArray("schedule")
                     ?: parsedTop.optJSONArray("startTimes")
+                    ?: parsedTop.optJSONArray("slots")
+                    ?: parsedTop.optJSONArray("times")
+                    ?: parsedTop.optJSONArray("rounds")
+                    ?: parsedTop.optJSONArray("questions")
+                    ?: parsedTop.optJSONArray("items")
                     ?: parsedTop.optJSONArray("hours")
                 if (nestedArray != null) {
                     parseJsonArrayInto(nestedArray, slots)
@@ -373,11 +488,11 @@ object CompetitionNotificationManager {
                     if (single != null) {
                         slots.add(single)
                     } else {
-                        // Handle key-value maps like { "q1": "HH:MM", "q2": "HH:MM" } or { "1": { startTime: "HH:MM" } }
                         var idx = 0
                         val keys = parsedTop.keys()
                         while (keys.hasNext()) {
                             val key = keys.next()
+                            if (isNoisePropertyName(key)) continue
                             val value = parsedTop.opt(key) ?: continue
                             when (value) {
                                 is JSONObject -> {
@@ -396,7 +511,9 @@ object CompetitionNotificationManager {
                                                 title = defaultQuestionLabel(idx + 1),
                                                 startMinuteOfDay = clk.minuteOfDay,
                                                 specificDate = clk.isoDate,
-                                                displayTime = formatDisplayTime(clk.minuteOfDay)
+                                                displayTime = formatDisplayTime(clk.minuteOfDay),
+                                                realQuestionKey = extractCleanQuestionKey(key, null),
+                                                hasExplicitTitle = false
                                             )
                                         )
                                         idx++
@@ -404,13 +521,15 @@ object CompetitionNotificationManager {
                                 }
                                 is Number -> {
                                     val h = value.toInt()
-                                    if (h in 0..23) {
+                                    if (h in 0..23 && looksLikeHourKey(key)) {
                                         slots.add(
                                             ScheduledSlot(
                                                 id = key,
                                                 title = defaultQuestionLabel(idx + 1),
                                                 startMinuteOfDay = h * 60,
-                                                displayTime = formatDisplayTime(h * 60)
+                                                displayTime = formatDisplayTime(h * 60),
+                                                realQuestionKey = extractCleanQuestionKey(key, null),
+                                                hasExplicitTitle = false
                                             )
                                         )
                                         idx++
@@ -422,7 +541,7 @@ object CompetitionNotificationManager {
                 }
             }
         }
-        return deduplicateSlots(slots)
+        return deduplicateAndNormalizeSlots(slots, nowMs, maxPerDay = MAX_DAILY_SLOTS_STRUCTURED)
     }
 
     private fun parseJsonArrayInto(array: JSONArray, out: MutableList<ScheduledSlot>) {
@@ -442,7 +561,8 @@ object CompetitionNotificationManager {
                                 title = defaultQuestionLabel(i + 1),
                                 startMinuteOfDay = parsed.minuteOfDay,
                                 specificDate = parsed.isoDate,
-                                displayTime = formatDisplayTime(parsed.minuteOfDay)
+                                displayTime = formatDisplayTime(parsed.minuteOfDay),
+                                hasExplicitTitle = false
                             )
                         )
                     }
@@ -455,7 +575,8 @@ object CompetitionNotificationManager {
                                 id = "q${i + 1}",
                                 title = defaultQuestionLabel(i + 1),
                                 startMinuteOfDay = h * 60,
-                                displayTime = formatDisplayTime(h * 60)
+                                displayTime = formatDisplayTime(h * 60),
+                                hasExplicitTitle = false
                             )
                         )
                     }
@@ -480,7 +601,6 @@ object CompetitionNotificationManager {
         val parsedStart = when {
             startExpr != null -> {
                 parseClockExpression(startExpr) ?: run {
-                    // Support numeric start hour stored as string or int under "start"/"open"
                     val asInt = normalizeArabicDigits(startExpr).toIntOrNull()
                     if (asInt != null && asInt in 0..23) ParsedClock(asInt * 60, null) else null
                 }
@@ -496,40 +616,55 @@ object CompetitionNotificationManager {
             else -> {
                 parseHourMinuteFields(
                     obj,
-                    listOf("startHour", "start_hour", "openHour", "open_hour", "hour", "hours", "h"),
-                    listOf("startMinute", "start_minute", "openMinute", "open_minute", "minute", "minutes", "min", "m")
+                    listOf("startHour", "start_hour", "openHour", "open_hour", "hour", "hours"),
+                    listOf("startMinute", "start_minute", "openMinute", "open_minute", "minute", "minutes", "min")
                 )
             }
         } ?: return null
 
-        val explicitDate = firstNonBlank(obj, "date", "day", "contestDate", "scheduledDate")?.let { extractIsoDate(it) }
-        val rawId = firstNonBlank(obj, "id", "key", "code", "questionId", "number", "index")
+        val explicitDate = firstNonBlank(obj, "date", "contestDate", "scheduledDate", "day")?.let { extractIsoDate(it) }
+        val rawId = firstNonBlank(obj, "id", "key", "code", "questionId", "slotId")
             ?: fallbackId
             ?: "q${index + 1}"
-        val rawTitle = firstNonBlank(obj, "title", "label", "name", "heading")
-            ?: defaultQuestionLabel(index + 1)
+        val explicitTitle = firstNonBlank(obj, "title", "label", "name", "heading")
+        val title = explicitTitle ?: defaultQuestionLabel(index + 1)
 
         return ScheduledSlot(
             id = rawId,
-            title = rawTitle.take(80),
+            title = title.take(80),
             startMinuteOfDay = parsedStart.minuteOfDay,
             specificDate = explicitDate ?: parsedStart.isoDate,
-            displayTime = formatDisplayTime(parsedStart.minuteOfDay)
+            displayTime = formatDisplayTime(parsedStart.minuteOfDay),
+            realQuestionKey = extractCleanQuestionKey(rawId, explicitTitle),
+            hasExplicitTitle = !explicitTitle.isNullOrBlank()
         )
     }
 
-    private fun parseDataAttributes(html: String): List<ScheduledSlot> {
+    private fun parseDataAttributes(html: String, nowMs: Long): List<ScheduledSlot> {
         val slots = mutableListOf<ScheduledSlot>()
+        val cleanedHtml = stripHtmlComments(html)
         val tagRegex = Regex(
-            """<[^>]+data-(?:start-?time|time|start-?hour|hour|start|open-?time)\s*=\s*["'][^"']+["'][^>]*>""",
+            """<[^>]+data-(?:start-?time|open-?time|start-?hour|question-?time|schedule-?time|time|hour|start)\s*=\s*["'][^"']+["'][^>]*>""",
             RegexOption.IGNORE_CASE
         )
         var idx = 0
-        for (tagMatch in tagRegex.findAll(html)) {
+        for (tagMatch in tagRegex.findAll(cleanedHtml)) {
             val tag = tagMatch.value
+            val tagLower = tag.lowercase(Locale.ROOT)
+            val hasDedicatedStartAttr = tagLower.contains("data-start-time") ||
+                tagLower.contains("data-starttime") ||
+                tagLower.contains("data-open-time") ||
+                tagLower.contains("data-start-hour") ||
+                tagLower.contains("data-question-time") ||
+                tagLower.contains("data-schedule-time")
+            // Skip countdown/timer/winner/clock DOM tags when only generic data-time/data-start/data-hour is present.
+            if (!hasDedicatedStartAttr && NOISE_ELEMENT_REGEX.containsMatchIn(tagLower)) continue
+
             val startVal = extractHtmlAttr(tag, "data-start-time")
                 ?: extractHtmlAttr(tag, "data-starttime")
                 ?: extractHtmlAttr(tag, "data-open-time")
+                ?: extractHtmlAttr(tag, "data-question-time")
+                ?: extractHtmlAttr(tag, "data-schedule-time")
                 ?: extractHtmlAttr(tag, "data-time")
                 ?: extractHtmlAttr(tag, "data-start")
             val hourVal = extractHtmlAttr(tag, "data-start-hour") ?: extractHtmlAttr(tag, "data-hour")
@@ -546,55 +681,62 @@ object CompetitionNotificationManager {
             } ?: continue
 
             val dateVal = extractHtmlAttr(tag, "data-date")?.let { extractIsoDate(it) }
-            val idVal = extractHtmlAttr(tag, "data-question-id") ?: extractHtmlAttr(tag, "data-id") ?: "q${idx + 1}"
-            val titleVal = extractHtmlAttr(tag, "data-title") ?: extractHtmlAttr(tag, "data-label") ?: defaultQuestionLabel(idx + 1)
+            val rawId = extractHtmlAttr(tag, "data-question-id") ?: extractHtmlAttr(tag, "data-id") ?: "q${idx + 1}"
+            val explicitTitle = extractHtmlAttr(tag, "data-title") ?: extractHtmlAttr(tag, "data-label")
 
             slots.add(
                 ScheduledSlot(
-                    id = idVal,
-                    title = titleVal.take(80),
+                    id = rawId,
+                    title = (explicitTitle ?: defaultQuestionLabel(idx + 1)).take(80),
                     startMinuteOfDay = parsedStart.minuteOfDay,
                     specificDate = dateVal ?: parsedStart.isoDate,
-                    displayTime = formatDisplayTime(parsedStart.minuteOfDay)
+                    displayTime = formatDisplayTime(parsedStart.minuteOfDay),
+                    realQuestionKey = extractCleanQuestionKey(rawId, explicitTitle),
+                    hasExplicitTitle = !explicitTitle.isNullOrBlank()
                 )
             )
             idx++
         }
-        return deduplicateSlots(slots)
+        return deduplicateAndNormalizeSlots(slots, nowMs, maxPerDay = MAX_DAILY_SLOTS_STRUCTURED)
     }
 
-    private fun parseInlineScripts(html: String): List<ScheduledSlot> {
+    private fun parseInlineScripts(html: String, nowMs: Long): List<ScheduledSlot> {
         val scripts = Regex("""<script\b[^>]*>(.*?)</script>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .findAll(html)
             .map { it.groupValues[1] }
             .joinToString("\n")
         if (scripts.isBlank()) return emptyList()
 
-        // Strip single-line and multi-line JS comments so commented-out old times are never picked up
         val cleaned = stripJsComments(scripts)
 
-        // 4a. Brace-balanced JS objects (handles nested objects/arrays and long question text)
-        val fromObjects = parseJsScheduleObjects(cleaned)
-        if (fromObjects.isNotEmpty()) return fromObjects
-
-        // 4b. Named JS arrays of time strings or hour integers:
-        // e.g. const times = ['HH:MM', ...]; or const startHours = [h1, h2, ...];
-        val fromArrays = parseJsScheduleArrays(cleaned)
+        // 4a. Prefer explicit schedule/start-time arrays first (e.g. const startTimes = ['...', '...'])
+        val fromArrays = parseJsScheduleArrays(cleaned, nowMs)
         if (fromArrays.isNotEmpty()) return fromArrays
 
-        // 4c. Named JS key-value schedule maps: e.g. const schedule = { q1: 'HH:MM', q2: 'HH:MM' };
-        val fromMaps = parseJsTimeMaps(cleaned)
+        // 4b. Brace-balanced JS schedule/question objects (collapsed strictly by date + startMinuteOfDay)
+        val fromObjects = parseJsScheduleObjects(cleaned, nowMs)
+        if (fromObjects.isNotEmpty()) return fromObjects
+
+        // 4c. Named JS key-value schedule maps: e.g. const schedule = { q1: '...', q2: '...' };
+        val fromMaps = parseJsTimeMaps(cleaned, nowMs)
         if (fromMaps.isNotEmpty()) return fromMaps
 
-        // 4d. Explicit JS setHours(H, M) / startHour = H assignments
-        return parseJsClockStatements(cleaned)
+        // 4d. Guarded explicit Date.setHours(H, M) statements
+        return parseJsClockStatements(cleaned, nowMs)
     }
 
-    private fun parseJsScheduleObjects(script: String): List<ScheduledSlot> {
+    private fun parseJsScheduleObjects(script: String, nowMs: Long): List<ScheduledSlot> {
         val slots = mutableListOf<ScheduledSlot>()
         val objects = extractTopAndArrayJsObjects(script)
         var idx = 0
         for (block in objects) {
+            val hasExplicitStartKey = JS_STRONG_START_KEY_HINT.containsMatchIn(block)
+            if (!hasExplicitStartKey) {
+                // Reject UI/timer/countdown/animation config objects that merely contain generic time/start/hour keys.
+                if (JS_NON_SCHEDULE_OBJECT_HINT.containsMatchIn(block)) continue
+                if (!JS_QUESTION_CONTEXT_KEY_HINT.containsMatchIn(block)) continue
+            }
+
             val startStr = extractJsStringProp(
                 block,
                 "startTime", "start_time", "startAt", "start_at", "start",
@@ -605,34 +747,36 @@ object CompetitionNotificationManager {
             } else {
                 val h = extractJsIntProp(block, "startHour", "start_hour", "openHour", "open_hour", "hour", "hours")
                 val m = extractJsIntProp(block, "startMinute", "start_minute", "openMinute", "open_minute", "minute", "minutes", "min") ?: 0
-                if (h != null && h in 0..23 && m in 0..59) ParsedClock(h * 60 + m, null) else null
+                if (h != null && h in 0..23 && m in 0..59) {
+                    // Reject { hour: 0, minute: 0 } midnight/reset literals when not an explicit startHour/openHour
+                    if (h == 0 && m == 0 && !hasExplicitStartKey) null else ParsedClock(h * 60 + m, null)
+                } else {
+                    null
+                }
             } ?: continue
 
-            val dateStr = extractJsStringProp(block, "date", "day", "contestDate")?.let { extractIsoDate(it) }
-            val idStr = extractJsStringProp(block, "id", "key", "questionId")
+            val dateStr = extractJsStringProp(block, "date", "contestDate", "scheduledDate", "day")?.let { extractIsoDate(it) }
+            val rawId = extractJsStringProp(block, "id", "key", "questionId", "slotId")
                 ?: extractJsIntProp(block, "id", "number", "index")?.toString()
                 ?: "q${idx + 1}"
-            val titleStr = extractJsStringProp(block, "title", "label", "name", "heading")
-                ?: defaultQuestionLabel(idx + 1)
+            val explicitTitle = extractJsStringProp(block, "title", "label", "name", "heading")
 
             slots.add(
                 ScheduledSlot(
-                    id = idStr,
-                    title = titleStr.take(80),
+                    id = rawId,
+                    title = (explicitTitle ?: defaultQuestionLabel(idx + 1)).take(80),
                     startMinuteOfDay = parsedStart.minuteOfDay,
                     specificDate = dateStr ?: parsedStart.isoDate,
-                    displayTime = formatDisplayTime(parsedStart.minuteOfDay)
+                    displayTime = formatDisplayTime(parsedStart.minuteOfDay),
+                    realQuestionKey = extractCleanQuestionKey(rawId, explicitTitle),
+                    hasExplicitTitle = !explicitTitle.isNullOrBlank()
                 )
             )
             idx++
         }
-        return deduplicateSlots(slots)
+        return deduplicateAndNormalizeSlots(slots, nowMs, maxPerDay = MAX_DAILY_SLOTS_STRUCTURED)
     }
 
-    /**
-     * Scans JS source with brace balancing (respecting single/double/template strings) and
-     * extracts object literals that appear to carry start-time/hour keys.
-     */
     private fun extractTopAndArrayJsObjects(script: String): List<String> {
         val results = mutableListOf<String>()
         val len = script.length
@@ -647,9 +791,7 @@ object CompetitionNotificationManager {
                 val end = findMatchingBrace(script, i)
                 if (end > i) {
                     val slice = script.substring(i, end + 1)
-                    // Only collect leaf-or-question-sized blocks containing a schedule/time key
                     if (slice.length in 10..4000 && JS_SCHEDULE_KEY_HINT.containsMatchIn(slice)) {
-                        // Avoid matching an entire outer function body or config wrapper that contains sub-objects
                         val innerObjCount = countNestedObjectsWithScheduleKeys(slice)
                         if (innerObjCount == 0) {
                             results.add(slice)
@@ -664,8 +806,27 @@ object CompetitionNotificationManager {
         return results
     }
 
+    private val JS_STRONG_START_KEY_HINT = Regex(
+        """\b(?:startTime|start_time|startAt|start_at|startHour|start_hour|openTime|open_time|openHour|open_hour|publishAt|scheduledAt)\b\s*:"""
+    )
+
     private val JS_SCHEDULE_KEY_HINT = Regex(
         """\b(?:startTime|start_time|startAt|start_at|startHour|start_hour|openTime|open_time|openHour|open_hour|publishAt|scheduledAt|time|hour|start)\b\s*:"""
+    )
+
+    private val JS_QUESTION_CONTEXT_KEY_HINT = Regex(
+        """\b(?:question|questions|q|text|prompt|title|label|name|answer|options|choices|round|slot|day|date|contestDate|enabled|active|startMinute|openMinute)\b\s*:""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val JS_NON_SCHEDULE_OBJECT_HINT = Regex(
+        """\b(?:timeout|interval|countdown|remaining|delay|animation|transition|easing|fps|fontSize|background|backgroundColor|padding|margin|borderRadius|stroke|winner|winners|score|points)\b\s*:""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val NOISE_ELEMENT_REGEX = Regex(
+        """(?:countdown|timer|clock|remaining|elapsed|current-?time|now-?time|winner|leaderboard|score|footer|copyright)""",
+        RegexOption.IGNORE_CASE
     )
 
     private fun countNestedObjectsWithScheduleKeys(outer: String): Int {
@@ -727,17 +888,17 @@ object CompetitionNotificationManager {
         return src.length
     }
 
-    private fun parseJsScheduleArrays(script: String): List<ScheduledSlot> {
+    private fun parseJsScheduleArrays(script: String, nowMs: Long): List<ScheduledSlot> {
         val slots = mutableListOf<ScheduledSlot>()
         val arrayDeclRegex = Regex(
-            """(?:const|let|var|window\.)\s*([A-Za-z0-9_$]*(?:time|hour|schedule|slot|round|question|contest|start|open)[A-Za-z0-9_$]*)\s*=\s*\[([^\[\]]{3,600})\]""",
+            """(?:const|let|var|window\.)\s*([A-Za-z0-9_$]*(?:schedule|startTime|openTime|questionTime|contestTime|startHour|openHour|questionHour|times|hours|slots|rounds)[A-Za-z0-9_$]*)\s*=\s*\[([^\[\]]{2,600})\]""",
             RegexOption.IGNORE_CASE
         )
         for (match in arrayDeclRegex.findAll(script)) {
             val varName = match.groupValues[1].lowercase(Locale.ROOT)
+            if (isNoisePropertyName(varName)) continue
             val body = match.groupValues[2]
 
-            // First try quoted clock strings inside the array: ['HH:MM', ...] or ['H:MM م', ...]
             val strItems = Regex("""["']([^"'\n]{2,40})["']""").findAll(body).map { it.groupValues[1] }.toList()
             if (strItems.isNotEmpty()) {
                 val parsedStrings = strItems.mapIndexedNotNull { idx, raw ->
@@ -747,7 +908,8 @@ object CompetitionNotificationManager {
                         title = defaultQuestionLabel(idx + 1),
                         startMinuteOfDay = clk.minuteOfDay,
                         specificDate = clk.isoDate,
-                        displayTime = formatDisplayTime(clk.minuteOfDay)
+                        displayTime = formatDisplayTime(clk.minuteOfDay),
+                        hasExplicitTitle = false
                     )
                 }
                 if (parsedStrings.isNotEmpty()) {
@@ -756,17 +918,21 @@ object CompetitionNotificationManager {
                 }
             }
 
-            // Next try bare hour numbers when variable name clearly means hours: const startHours = [20, 21, 22]
-            if (varName.contains("hour")) {
-                val nums = Regex("""\b(\d{1,2})\b""").findAll(body).mapNotNull { it.groupValues[1].toIntOrNull() }.filter { it in 0..23 }.toList()
-                if (nums.isNotEmpty()) {
+            if (varName.contains("hour") && !varName.contains("countdown") && !varName.contains("remaining")) {
+                val nums = Regex("""\b(\d{1,2})\b""")
+                    .findAll(body)
+                    .mapNotNull { it.groupValues[1].toIntOrNull() }
+                    .filter { it in 0..23 }
+                    .toList()
+                if (nums.isNotEmpty() && nums.size <= MAX_DAILY_SLOTS_STRUCTURED) {
                     nums.forEachIndexed { idx, h ->
                         slots.add(
                             ScheduledSlot(
                                 id = "q${idx + 1}",
                                 title = defaultQuestionLabel(idx + 1),
                                 startMinuteOfDay = h * 60,
-                                displayTime = formatDisplayTime(h * 60)
+                                displayTime = formatDisplayTime(h * 60),
+                                hasExplicitTitle = false
                             )
                         )
                     }
@@ -774,21 +940,24 @@ object CompetitionNotificationManager {
                 }
             }
         }
-        return deduplicateSlots(slots)
+        return deduplicateAndNormalizeSlots(slots, nowMs, maxPerDay = MAX_DAILY_SLOTS_STRUCTURED)
     }
 
-    private fun parseJsTimeMaps(script: String): List<ScheduledSlot> {
+    private fun parseJsTimeMaps(script: String, nowMs: Long): List<ScheduledSlot> {
         val slots = mutableListOf<ScheduledSlot>()
         val mapRegex = Regex(
-            """(?:const|let|var|window\.)\s*[A-Za-z0-9_$]*(?:time|schedule|slot|round|question|contest|start|open)[A-Za-z0-9_$]*\s*=\s*\{([^{}]{6,800})\}""",
+            """(?:const|let|var|window\.)\s*([A-Za-z0-9_$]*(?:schedule|startTime|openTime|questionTime|contestTime|slots|rounds|times)[A-Za-z0-9_$]*)\s*=\s*\{([^{}]{6,800})\}""",
             RegexOption.IGNORE_CASE
         )
         for (m in mapRegex.findAll(script)) {
-            val body = m.groupValues[1]
+            val varName = m.groupValues[1].lowercase(Locale.ROOT)
+            if (isNoisePropertyName(varName)) continue
+            val body = m.groupValues[2]
             val entryRegex = Regex("""["']?([A-Za-z0-9_\u0600-\u06FF-]+)["']?\s*:\s*["']([^"'\n]{2,40})["']""")
             var idx = 0
             for (em in entryRegex.findAll(body)) {
                 val key = em.groupValues[1]
+                if (isNoisePropertyName(key)) continue
                 val clk = parseClockExpression(em.groupValues[2]) ?: continue
                 slots.add(
                     ScheduledSlot(
@@ -796,37 +965,43 @@ object CompetitionNotificationManager {
                         title = defaultQuestionLabel(idx + 1),
                         startMinuteOfDay = clk.minuteOfDay,
                         specificDate = clk.isoDate,
-                        displayTime = formatDisplayTime(clk.minuteOfDay)
+                        displayTime = formatDisplayTime(clk.minuteOfDay),
+                        realQuestionKey = extractCleanQuestionKey(key, null),
+                        hasExplicitTitle = false
                     )
                 )
                 idx++
             }
             if (slots.isNotEmpty()) break
         }
-        return deduplicateSlots(slots)
+        return deduplicateAndNormalizeSlots(slots, nowMs, maxPerDay = MAX_DAILY_SLOTS_STRUCTURED)
     }
 
-    private fun parseJsClockStatements(script: String): List<ScheduledSlot> {
+    private fun parseJsClockStatements(script: String, nowMs: Long): List<ScheduledSlot> {
         val slots = mutableListOf<ScheduledSlot>()
-        // Match explicit Date.setHours(h, m) calls excluding midnight/end-of-day resets (0,0) and (23,59)
         val setHoursRegex = Regex("""\.setHours\s*\(\s*(\d{1,2})(?:\s*,\s*(\d{1,2}))?""")
+        val closingContextRegex = Regex("""(?:end|close|expire|stop|finish|deadline|limit|countdown|remaining|midnight)\w*\s*$""", RegexOption.IGNORE_CASE)
         var idx = 0
         for (m in setHoursRegex.findAll(script)) {
             val h = m.groupValues[1].toIntOrNull() ?: continue
             val min = m.groupValues[2].toIntOrNull() ?: 0
             if (h !in 0..23 || min !in 0..59) continue
             if ((h == 0 && min == 0) || (h == 23 && min == 59)) continue
+            val prefixStart = (m.range.first - 48).coerceAtLeast(0)
+            val prefix = script.substring(prefixStart, m.range.first)
+            if (closingContextRegex.containsMatchIn(prefix)) continue
             slots.add(
                 ScheduledSlot(
                     id = "q${idx + 1}",
                     title = defaultQuestionLabel(idx + 1),
                     startMinuteOfDay = h * 60 + min,
-                    displayTime = formatDisplayTime(h * 60 + min)
+                    displayTime = formatDisplayTime(h * 60 + min),
+                    hasExplicitTitle = false
                 )
             )
             idx++
         }
-        return deduplicateSlots(slots)
+        return deduplicateAndNormalizeSlots(slots, nowMs, maxPerDay = MAX_DAILY_SLOTS_TEXT)
     }
 
     private fun stripJsComments(script: String): String {
@@ -857,64 +1032,77 @@ object CompetitionNotificationManager {
         return sb.toString()
     }
 
-    private fun parseTextSchedule(html: String): List<ScheduledSlot> {
-        // Preserve table rows, list items, divs, and line breaks as boundaries, while collapsing
-        // inline tags (span, td, th, strong, b, small) into spaces so "<td>السؤال الأول</td><td>8:00 م</td>"
-        // stays on the same logical line!
-        val visible = html
-            .replace(Regex("""<script\b[^>]*>.*?</script>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "\n")
-            .replace(Regex("""<style\b[^>]*>.*?</style>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "\n")
-            .replace(Regex("""</?(?:tr|li|p|div|section|article|header|h[1-6]|br)\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+    private fun stripHtmlComments(html: String): String {
+        return html.replace(Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL), " ")
+    }
+
+    private fun parseTextSchedule(html: String, nowMs: Long): List<ScheduledSlot> {
+        val visible = stripHtmlComments(html)
+            .replace(Regex("""<(?:script|style|noscript|template)\b[^>]*>.*?</(?:script|style|noscript|template)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "\n")
+            .replace(Regex("""</?(?:tr|li|p|div|section|article|header|footer|h[1-6]|br)\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("""<[^>]+>"""), " ")
             .replace("&nbsp;", " ")
             .replace(Regex("""[ \t]+"""), " ")
         val normalized = normalizeArabicDigits(visible)
 
-        val slots = mutableListOf<ScheduledSlot>()
-        val labelPattern = """(?:السؤال\s*(?:الأول|الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|رقم\s*\d+|\d+)|سؤال\s*(?:رقم\s*)?\d+|س\s*\d+|الجولة\s*(?:الأولى|الاولى|الثانية|الثالثة|\d+)|Question\s*\d+|Q\s*\d+|Round\s*\d+|(?:بدء|موعد|وقت)\s*(?:المسابقة|السؤال))"""
-        val labelRegex = Regex(labelPattern, RegexOption.IGNORE_CASE)
+        val noiseLineRegex = Regex(
+            """(?:الوقت\s*المتبقي|عد\s*تنازلي|العد\s*التنازلي|مدة\s*السؤال|ثانية|ثوانٍ|ثوان|دقيقة\s*متبقية|الفائزون|قائمة\s*الفائزين|الوقت\s*الحالي|الساعة\s*الآن|توقيت\s*الجهاز|712180074|أرسل\s*الإجابة|ارسل\s*الاجابة|الشروط\s*والأحكام)""",
+            RegexOption.IGNORE_CASE
+        )
 
-        val lines = normalized.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        // Strict question-schedule label regex: only real daily question ordinals (1..12) or explicit start markers.
+        val labelRegex = Regex(
+            """(?:السؤال\s*(?:الأول|الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|الحادي\s*عشر|الثاني\s*عشر|(?:رقم\s*)?(?:1[0-2]|[1-9])(?![\d]))|سؤال\s*(?:رقم\s*)?(?:1[0-2]|[1-9])(?![\d])|الجولة\s*(?:الأولى|الاولى|الثانية|الثالثة|الرابعة|الخامسة|(?:1[0-2]|[1-9])(?![\d]))|(?:بدء|موعد|وقت)\s*(?:المسابقة|السؤال)|\b(?:Question|Round)\s*(?:1[0-2]|[1-9])\b|\bQ\s*(?:1[0-2]|[1-9])\b)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        val lines = normalized
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !noiseLineRegex.containsMatchIn(it) }
+
+        val slots = mutableListOf<ScheduledSlot>()
         var idx = 0
         for (lineIdx in lines.indices) {
             val line = lines[lineIdx]
-            val labelMatch = labelRegex.find(line)
-            if (labelMatch != null) {
-                // Check same line first (handles both "السؤال الأول 8:00 م" and "8:00 م السؤال الأول"),
-                // and also inspect the immediately following short line if card puts label & time in stacked divs.
-                val clk = parseClockExpression(line)
-                    ?: lines.getOrNull(lineIdx + 1)
-                        ?.takeIf { it.length <= 45 && labelRegex.find(it) == null }
-                        ?.let { parseClockExpression(it) }
-                if (clk != null) {
-                    val label = labelMatch.value.trim().replace(Regex("""\s+"""), " ")
-                    slots.add(
-                        ScheduledSlot(
-                            id = "q${idx + 1}",
-                            title = label,
-                            startMinuteOfDay = clk.minuteOfDay,
-                            specificDate = clk.isoDate,
-                            displayTime = formatDisplayTime(clk.minuteOfDay)
-                        )
-                    )
-                    idx++
-                }
-            }
+            val labelMatch = labelRegex.find(line) ?: continue
+            val clk = parseClockExpression(line)
+                ?: lines.getOrNull(lineIdx + 1)
+                    ?.takeIf { it.length <= 40 && labelRegex.find(it) == null }
+                    ?.let { parseClockExpression(it) }
+                ?: continue
+            val label = labelMatch.value.trim().replace(Regex("""\s+"""), " ")
+            slots.add(
+                ScheduledSlot(
+                    id = "q${idx + 1}",
+                    title = label,
+                    startMinuteOfDay = clk.minuteOfDay,
+                    specificDate = clk.isoDate,
+                    displayTime = formatDisplayTime(clk.minuteOfDay),
+                    realQuestionKey = extractCleanQuestionKey(null, label),
+                    hasExplicitTitle = true
+                )
+            )
+            idx++
         }
-        if (slots.isNotEmpty()) return deduplicateSlots(slots)
+        if (slots.isNotEmpty()) {
+            return deduplicateAndNormalizeSlots(slots, nowMs, maxPerDay = MAX_DAILY_SLOTS_TEXT)
+        }
 
-        // Fallback on competition text: extract explicit clock expressions with AM/PM / Arabic ص/م / الساعة
+        // Strict schedule-line fallback: ONLY scan lines that explicitly state competition/question start times.
+        val scheduleContextLineRegex = Regex(
+            """(?:مواعيد|موعد|أوقات|اوقات|وقت\s+(?:الأسئلة|الاسئلة|السؤال|المسابقة|البدء)|تبدأ\s*(?:الأسئلة|المسابقة)|يبدأ\s*(?:السؤال|الأسئلة|المسابقة)|(?:start\s*times?|question\s*schedule|contest\s*schedule))""",
+            RegexOption.IGNORE_CASE
+        )
         val explicitClockRegex = Regex(
-            """(?:الساعة\s*)?(?:\d{1,2}\s*[:.]\s*\d{2}\s*(?:AM|PM|am|pm|ص|م|صباحاً|صباحا|مساءً|مساءا|مساء)?|\d{1,2}\s*(?:AM|PM|am|pm|ص|م|صباحاً|صباحا|مساءً|مساءا|مساء)|(?:الأولى|الاولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|السابعة|الثامنة|التاسعة|العاشرة|الحادية\s*عشرة|الثانية\s*عشرة)\s*(?:والنصف|ونصف|والربع|وربع)?\s*(?:ص|م|صباحاً|صباحا|مساءً|مساءا|مساء))""",
+            """(?:الساعة\s*)?(?:\d{1,2}\s*:\s*\d{2}\s*(?:AM|PM|am|pm|ص|م|صباحاً|صباحا|صباح|مساءً|مساءا|مساء|ليلاً|ليلا)?|\d{1,2}\s*(?:والنصف|ونصف|والربع|وربع)?\s*(?:AM|PM|am|pm|ص|م|صباحاً|صباحا|صباح|مساءً|مساءا|مساء|ليلاً|ليلا)|(?:الأولى|الاولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|السابعة|الثامنة|التاسعة|العاشرة|الحادية\s*عشرة|الثانية\s*عشرة)\s*(?:والنصف|ونصف|والربع|وربع)?\s*(?:ص|م|صباحاً|صباحا|صباح|مساءً|مساءا|مساء|ليلاً|ليلا))""",
             RegexOption.IGNORE_CASE
         )
         var fallbackIdx = 0
         for (line in lines) {
+            if (!scheduleContextLineRegex.containsMatchIn(line)) continue
             for (m in explicitClockRegex.findAll(line)) {
                 val rawExpr = m.value.trim()
-                // Skip bare HH:MM without AM/PM or "الساعة" if it looks like a 00:30 countdown timer
-                val hasMarker = Regex("""AM|PM|am|pm|ص|م|صباح|مساء|الساعة""", RegexOption.IGNORE_CASE).containsMatchIn(rawExpr)
-                if (!hasMarker && rawExpr.startsWith("00:")) continue
                 val clk = parseClockExpression(rawExpr) ?: continue
                 slots.add(
                     ScheduledSlot(
@@ -922,17 +1110,24 @@ object CompetitionNotificationManager {
                         title = defaultQuestionLabel(fallbackIdx + 1),
                         startMinuteOfDay = clk.minuteOfDay,
                         specificDate = clk.isoDate,
-                        displayTime = formatDisplayTime(clk.minuteOfDay)
+                        displayTime = formatDisplayTime(clk.minuteOfDay),
+                        hasExplicitTitle = false
                     )
                 )
                 fallbackIdx++
             }
         }
-        return deduplicateSlots(slots)
+        return deduplicateAndNormalizeSlots(slots, nowMs, maxPerDay = MAX_DAILY_SLOTS_TEXT)
     }
 
     private fun evaluateStartTimes(context: Context, nowMs: Long) {
-        val slots = loadCachedSchedule(context)
+        synchronized(stateLock) {
+            evaluateStartTimesLocked(context, nowMs)
+        }
+    }
+
+    private fun evaluateStartTimesLocked(context: Context, nowMs: Long) {
+        val slots = loadCachedScheduleLocked(context, nowMs)
         if (slots.isEmpty()) {
             Log.d(TAG, "No cached competition start times to evaluate.")
             return
@@ -943,7 +1138,7 @@ object CompetitionNotificationManager {
         val yesterday = todayIsoDate(nowMs - 86_400_000L)
         val toleranceMs = START_ARRIVAL_TOLERANCE_MINUTES * 60_000L
 
-        for ((index, slot) in slots.withIndex()) {
+        for (slot in slots) {
             val candidateDates = if (!slot.specificDate.isNullOrBlank()) {
                 listOf(slot.specificDate)
             } else {
@@ -954,79 +1149,117 @@ object CompetitionNotificationManager {
                 val slotStartMs = computeLocalMillisForDateAndMinute(dateStr, slot.startMinuteOfDay, calNow) ?: continue
                 val elapsedMs = nowMs - slotStartMs
                 if (elapsedMs in 0L..toleranceMs) {
-                    fireSlotIfNotNotified(context, slot, dateStr, index)
+                    fireSlotIfNotNotifiedLocked(context, slot, dateStr)
                 }
             }
         }
     }
 
-    private fun fireSlotIfNotNotified(
+    private fun fireSlotIfNotNotifiedLocked(
         context: Context,
         slot: ScheduledSlot,
-        dateStr: String,
-        slotIndex: Int
+        dateStr: String
     ) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val dedupKey = "$dateStr|${slot.id}|${slot.startMinuteOfDay}"
-        if (isAlreadyNotified(prefs, dedupKey)) {
-            Log.d(TAG, "Skipping already-notified slot key=$dedupKey")
+        val timeKey = buildTimeDedupKey(dateStr, slot.startMinuteOfDay)
+        val questionKey = slot.realQuestionKey?.let { buildQuestionDedupKey(dateStr, it) }
+
+        if (isKeyNotifiedLocked(prefs, timeKey)) {
+            Log.d(TAG, "Dedup lock rejected duplicate time alert: $timeKey")
+            return
+        }
+        if (questionKey != null && isKeyNotifiedLocked(prefs, questionKey)) {
+            Log.d(TAG, "Dedup lock rejected duplicate question alert: $questionKey")
             return
         }
         if (!hasNotificationPermission(context)) {
-            Log.w(TAG, "Cannot post competition notification for key=$dedupKey: POST_NOTIFICATIONS permission NOT granted")
-            recordDiagnostic(context, "blocked-no-permission key=$dedupKey")
+            Log.w(TAG, "Cannot post competition notification for $timeKey: POST_NOTIFICATIONS permission NOT granted")
+            recordDiagnosticLocked(context, "blocked-no-permission key=$timeKey")
             return
         }
 
+        // Deterministic ID keyed strictly by (date + startMinuteOfDay) so even at OS level only one notification exists per start time.
+        val notificationId = NOTIFICATION_BASE_ID + ((dateStr.hashCode() * 31 + slot.startMinuteOfDay) and 0x3FF)
+        val displayTime = slot.displayTime.ifBlank { formatDisplayTime(slot.startMinuteOfDay) }
         val posted = postCompetitionNotification(
             context = context,
-            notificationId = NOTIFICATION_BASE_ID + ((slot.id.hashCode() + slotIndex) and 0x3FF),
+            notificationId = notificationId,
             title = "🏆 بدأ ${slot.title} في مسابقة شبكة الكامل",
-            body = "حان وقت بدء ${slot.title} (${slot.displayTime.ifBlank { formatDisplayTime(slot.startMinuteOfDay) }}) — اضغط للدخول إلى صفحة المسابقة."
+            body = "حان وقت بدء ${slot.title} ($displayTime) — اضغط للدخول إلى صفحة المسابقة."
         )
         if (posted) {
-            // Only mark notified AFTER notification actually succeeded so a missing permission never
-            // permanently suppresses the alert once permission is granted!
-            markNotified(prefs, dedupKey)
-            Log.i(TAG, "FIRED competition notification key=$dedupKey (${slot.title} @ ${slot.displayTime})")
-            recordDiagnostic(context, "fired key=$dedupKey@${formatTimestamp(System.currentTimeMillis())}")
+            // Persist dedup locks synchronously with commit() immediately after posting.
+            val keysToLock = if (questionKey != null) listOf(timeKey, questionKey) else listOf(timeKey)
+            markNotifiedLocked(prefs, keysToLock)
+            Log.i(TAG, "FIRED competition notification timeKey=$timeKey questionKey=$questionKey (${slot.title} @ $displayTime)")
+            recordDiagnosticLocked(context, "fired $timeKey@${formatTimestamp(System.currentTimeMillis())}")
+        }
+    }
+
+    private fun cancelAllCompetitionAlarmsLocked(
+        context: Context,
+        sweepLegacyRange: Boolean = false
+    ) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val codesToCancel = LinkedHashSet<Int>()
+
+        val oldCodes = prefs.getStringSet(KEY_SCHEDULED_ALARM_CODES, emptySet()).orEmpty()
+        for (codeStr in oldCodes) {
+            codeStr.toIntOrNull()?.let { codesToCancel.add(it) }
+        }
+        // Always sweep a baseline window of slots (or full legacy range on migration) to guarantee zero stale alarms survive.
+        val sweepLimit = if (sweepLegacyRange) LEGACY_ALARM_SWEEP_COUNT else MAX_UPCOMING_ALARMS + 16
+        for (offset in 0 until sweepLimit) {
+            codesToCancel.add(ALARM_REQUEST_BASE + offset)
+        }
+
+        val flags = PendingIntent.FLAG_NO_CREATE or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        var cancelledCount = 0
+        for (code in codesToCancel) {
+            val cancelIntent = Intent(context, BackgroundKeepAliveReceiver::class.java).apply {
+                action = ACTION_COMPETITION_START_ALARM
+            }
+            val existing = PendingIntent.getBroadcast(context, code, cancelIntent, flags)
+            if (existing != null) {
+                alarmManager.cancel(existing)
+                existing.cancel()
+                cancelledCount++
+            }
+        }
+        prefs.edit().remove(KEY_SCHEDULED_ALARM_CODES).commit()
+        if (cancelledCount > 0) {
+            Log.i(TAG, "Cancelled $cancelledCount old/accumulated competition alarm(s)")
         }
     }
 
     /**
-     * Schedules AlarmManager wakeup broadcasts for every upcoming start time in [slots]
-     * and cancels any stale alarms from previous schedules.
+     * Cancels all old/accumulated alarms first, then schedules at most ONE AlarmManager wakeup
+     * per unique upcoming (date + startMinuteOfDay) occurrence.
      */
-    private fun scheduleUpcomingAlarms(context: Context, slots: List<ScheduledSlot>, nowMs: Long) {
+    private fun scheduleUpcomingAlarmsLocked(
+        context: Context,
+        slots: List<ScheduledSlot>,
+        nowMs: Long
+    ) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        // Cancel previously scheduled alarms first so renamed/removed times never fire stale
-        val oldCodes = prefs.getStringSet(KEY_SCHEDULED_ALARM_CODES, emptySet()).orEmpty()
-        for (codeStr in oldCodes) {
-            val code = codeStr.toIntOrNull() ?: continue
-            val cancelIntent = Intent(context, BackgroundKeepAliveReceiver::class.java).apply {
-                action = ACTION_COMPETITION_START_ALARM
-            }
-            val existing = PendingIntent.getBroadcast(
-                context,
-                code,
-                cancelIntent,
-                PendingIntent.FLAG_NO_CREATE or
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
-            )
-            if (existing != null) {
-                alarmManager.cancel(existing)
-                existing.cancel()
-            }
-        }
+        cancelAllCompetitionAlarmsLocked(context, sweepLegacyRange = false)
 
-        val newCodes = mutableSetOf<String>()
         val calNow = Calendar.getInstance().apply { timeInMillis = nowMs }
         val today = todayIsoDate(nowMs)
         val tomorrow = todayIsoDate(nowMs + 86_400_000L)
 
-        for ((index, slot) in slots.withIndex()) {
+        data class PlannedAlarm(
+            val slot: ScheduledSlot,
+            val targetDate: String,
+            val triggerMs: Long
+        )
+
+        val plannedByOccurrence = LinkedHashMap<String, PlannedAlarm>()
+        for (slot in slots) {
             val targetDate: String
             val triggerMs: Long
             if (!slot.specificDate.isNullOrBlank()) {
@@ -1044,13 +1277,29 @@ object CompetitionNotificationManager {
                 }
             }
 
+            val timeKey = buildTimeDedupKey(targetDate, slot.startMinuteOfDay)
+            if (isKeyNotifiedLocked(prefs, timeKey)) continue
+            if (!plannedByOccurrence.containsKey(timeKey)) {
+                plannedByOccurrence[timeKey] = PlannedAlarm(slot, targetDate, triggerMs)
+            }
+        }
+
+        val upcoming = plannedByOccurrence.values
+            .sortedBy { it.triggerMs }
+            .take(MAX_UPCOMING_ALARMS)
+
+        val newCodes = LinkedHashSet<String>()
+        for ((index, planned) in upcoming.withIndex()) {
             val reqCode = ALARM_REQUEST_BASE + index
             val alarmIntent = Intent(context, BackgroundKeepAliveReceiver::class.java).apply {
                 action = ACTION_COMPETITION_START_ALARM
-                putExtra(EXTRA_ALARM_SLOT_ID, slot.id)
-                putExtra(EXTRA_ALARM_SLOT_TITLE, slot.title)
-                putExtra(EXTRA_ALARM_START_MIN, slot.startMinuteOfDay)
-                putExtra(EXTRA_ALARM_DATE, targetDate)
+                putExtra(EXTRA_ALARM_SLOT_ID, planned.slot.id)
+                putExtra(EXTRA_ALARM_SLOT_TITLE, planned.slot.title)
+                putExtra(EXTRA_ALARM_START_MIN, planned.slot.startMinuteOfDay)
+                putExtra(EXTRA_ALARM_DATE, planned.targetDate)
+                if (!planned.slot.realQuestionKey.isNullOrBlank()) {
+                    putExtra(EXTRA_ALARM_QUESTION_KEY, planned.slot.realQuestionKey)
+                }
             }
             val pi = PendingIntent.getBroadcast(
                 context,
@@ -1064,26 +1313,26 @@ object CompetitionNotificationManager {
                 when {
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
                         if (alarmManager.canScheduleExactAlarms()) {
-                            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pi)
+                            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, planned.triggerMs, pi)
                         } else {
-                            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pi)
+                            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, planned.triggerMs, pi)
                         }
                     }
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.M -> {
-                        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pi)
+                        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, planned.triggerMs, pi)
                     }
                     else -> {
-                        alarmManager.set(AlarmManager.RTC_WAKEUP, triggerMs, pi)
+                        alarmManager.set(AlarmManager.RTC_WAKEUP, planned.triggerMs, pi)
                     }
                 }
                 newCodes.add(reqCode.toString())
-                Log.i(TAG, "Scheduled alarm #$reqCode for ${slot.title} (${slot.id}) at ${formatTimestamp(triggerMs)}")
+                Log.i(TAG, "Scheduled alarm #$reqCode for ${planned.slot.title} (${planned.slot.id}) at ${formatTimestamp(planned.triggerMs)}")
             }.onFailure {
-                Log.w(TAG, "Unable to schedule alarm for ${slot.id}", it)
+                Log.w(TAG, "Unable to schedule alarm for ${planned.slot.id}", it)
             }
         }
 
-        prefs.edit().putStringSet(KEY_SCHEDULED_ALARM_CODES, newCodes).apply()
+        prefs.edit().putStringSet(KEY_SCHEDULED_ALARM_CODES, newCodes).commit()
     }
 
     private fun hasNotificationPermission(context: Context): Boolean {
@@ -1161,7 +1410,7 @@ object CompetitionNotificationManager {
         return cal.timeInMillis
     }
 
-    private fun saveCachedSchedule(context: Context, slots: List<ScheduledSlot>) {
+    private fun saveCachedScheduleLocked(context: Context, slots: List<ScheduledSlot>) {
         val arr = JSONArray()
         for (slot in slots) {
             arr.put(
@@ -1171,34 +1420,41 @@ object CompetitionNotificationManager {
                     put("startMin", slot.startMinuteOfDay)
                     if (!slot.specificDate.isNullOrBlank()) put("date", slot.specificDate)
                     put("displayTime", slot.displayTime)
+                    if (!slot.realQuestionKey.isNullOrBlank()) put("qKey", slot.realQuestionKey)
+                    put("explicitTitle", slot.hasExplicitTitle)
                 }
             )
         }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_CACHED_SCHEDULE_JSON, arr.toString())
-            .apply()
+            .commit()
     }
 
-    private fun loadCachedSchedule(context: Context): List<ScheduledSlot> {
+    private fun loadCachedScheduleLocked(context: Context, nowMs: Long): List<ScheduledSlot> {
         val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_CACHED_SCHEDULE_JSON, null)
             .orEmpty()
         if (raw.isBlank()) return emptyList()
-        return try {
+        val parsedRaw = try {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val startMin = o.optInt("startMin", -1)
                     if (startMin !in 0 until 24 * 60) continue
+                    val title = o.optString("title", defaultQuestionLabel(i + 1))
+                    val rawId = o.optString("id", "slot_$startMin")
+                    val savedQKey = o.optString("qKey", "").ifBlank { null }
                     add(
                         ScheduledSlot(
-                            id = o.optString("id", "q${i + 1}"),
-                            title = o.optString("title", defaultQuestionLabel(i + 1)),
+                            id = rawId,
+                            title = title,
                             startMinuteOfDay = startMin,
                             specificDate = o.optString("date", "").ifBlank { null },
-                            displayTime = o.optString("displayTime", formatDisplayTime(startMin))
+                            displayTime = o.optString("displayTime", formatDisplayTime(startMin)),
+                            realQuestionKey = savedQKey,
+                            hasExplicitTitle = o.optBoolean("explicitTitle", false)
                         )
                     )
                 }
@@ -1206,27 +1462,48 @@ object CompetitionNotificationManager {
         } catch (_: Exception) {
             emptyList()
         }
+        return deduplicateAndNormalizeSlots(parsedRaw, nowMs, maxPerDay = MAX_DAILY_SLOTS_STRUCTURED)
     }
 
-    private fun isAlreadyNotified(prefs: android.content.SharedPreferences, key: String): Boolean {
+    private fun buildTimeDedupKey(dateStr: String, startMinuteOfDay: Int): String {
+        return "time|$dateStr|$startMinuteOfDay"
+    }
+
+    private fun buildQuestionDedupKey(dateStr: String, questionKey: String): String {
+        return "question|$dateStr|$questionKey"
+    }
+
+    private fun isKeyNotifiedLocked(prefs: SharedPreferences, key: String): Boolean {
+        if (key in inProcessNotifiedKeys) return true
         val existing = prefs.getStringSet(KEY_NOTIFIED_KEYS, emptySet()) ?: emptySet()
-        return key in existing
+        if (key in existing) {
+            inProcessNotifiedKeys.add(key)
+            return true
+        }
+        return false
     }
 
-    private fun markNotified(prefs: android.content.SharedPreferences, key: String) {
+    private fun markNotifiedLocked(prefs: SharedPreferences, keys: List<String>) {
+        inProcessNotifiedKeys.addAll(keys)
         val existing = prefs.getStringSet(KEY_NOTIFIED_KEYS, emptySet())?.toMutableList() ?: mutableListOf()
-        if (key !in existing) {
-            existing.add(key)
+        for (k in keys) {
+            if (k !in existing) existing.add(k)
         }
-        val trimmed = if (existing.size > MAX_STORED_NOTIFIED_KEYS) {
-            existing.takeLast(MAX_STORED_NOTIFIED_KEYS).toSet()
+        // Keep recent keys only so storage stays compact without ever dropping today's dedup locks.
+        val cutoffDate = todayIsoDate(System.currentTimeMillis() - 7L * 86_400_000L)
+        val recent = existing.filter { entry ->
+            val datePart = entry.split('|').getOrNull(1)
+            datePart == null || datePart.length != 10 || datePart >= cutoffDate
+        }
+        val trimmed = if (recent.size > MAX_STORED_NOTIFIED_KEYS) {
+            recent.takeLast(MAX_STORED_NOTIFIED_KEYS).toSet()
         } else {
-            existing.toSet()
+            recent.toSet()
         }
-        prefs.edit().putStringSet(KEY_NOTIFIED_KEYS, trimmed).apply()
+        prefs.edit().putStringSet(KEY_NOTIFIED_KEYS, trimmed).commit()
     }
 
-    private fun recordDiagnostic(context: Context, message: String) {
+    private fun recordDiagnosticLocked(context: Context, message: String) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_LAST_DIAGNOSTIC, message)
@@ -1250,23 +1527,41 @@ object CompetitionNotificationManager {
         if (s.isEmpty()) return null
         val isoDate = extractIsoDate(s)
 
-        // 1. ISO date-time or HH:MM / HH.MM with optional AM/PM / Arabic ص/م marker
-        val hhmmRegex = Regex(
-            """(?:^|[\sT(\[:"'\-])(\d{1,2})\s*[:.]\s*(\d{2})(?::\d{2})?\s*(AM|PM|am|pm|ص|م|صباحاً|صباحا|صباح|مساءً|مساءا|مساء|ليلاً|ليلا)?(?:$|[\s)\],.\-،"'؛;])"""
+        // 1. Colon time HH:MM with optional :SS and optional AM/PM or Arabic ص/م
+        val hhmmColonRegex = Regex(
+            """(?:^|[\sT(\[:"'\-])(\d{1,2})\s*:\s*(\d{2})(?::\d{2})?\s*(AM|PM|am|pm|ص|م|صباحاً|صباحا|صباح|مساءً|مساءا|مساء|ليلاً|ليلا)?(?:$|[\s)\],\-،"'؛;])"""
         )
-        val hhmm = hhmmRegex.find(s)
+        val hhmm = hhmmColonRegex.find(s)
         if (hhmm != null) {
             var hour = hhmm.groupValues[1].toIntOrNull() ?: return null
             val minute = hhmm.groupValues[2].toIntOrNull() ?: return null
             val meridiem = hhmm.groupValues[3].trim().lowercase(Locale.ROOT)
             if (minute !in 0..59) return null
+            // Reject countdown-like "00:30" / "00:45" without explicit AM/PM/ص/م or ISO timestamp marker.
+            val hasExplicitClockCue = meridiem.isNotEmpty() || s.contains("الساعة") || s.contains("T")
+            if (hour == 0 && !hasExplicitClockCue) return null
             hour = applyMeridiem(hour, meridiem) ?: return null
             return ParsedClock(hour * 60 + minute, isoDate)
         }
 
-        // 2. Hour with explicit AM/PM / Arabic ص/م marker without minutes (e.g. "8 م", "الساعة 8 مساءً", "9 PM")
+        // 2. Dot-separated clock H.MM ONLY when an explicit meridiem (AM/PM/ص/م/مساء/صباح) is present
+        //    and NOT part of an IP address or version string like 10.10.10.10 or 1.8.5.
+        val hhmmDotRegex = Regex(
+            """(?:^|[\s(\[:"'\-])(\d{1,2})\.(\d{2})\s*(AM|PM|am|pm|ص|م|صباحاً|صباحا|صباح|مساءً|مساءا|مساء|ليلاً|ليلا)(?:$|[\s)\],\-،"'؛;])"""
+        )
+        val hhmmDot = hhmmDotRegex.find(s)
+        if (hhmmDot != null) {
+            var hour = hhmmDot.groupValues[1].toIntOrNull() ?: return null
+            val minute = hhmmDot.groupValues[2].toIntOrNull() ?: return null
+            val meridiem = hhmmDot.groupValues[3].trim().lowercase(Locale.ROOT)
+            if (minute !in 0..59) return null
+            hour = applyMeridiem(hour, meridiem) ?: return null
+            return ParsedClock(hour * 60 + minute, isoDate)
+        }
+
+        // 3. Hour with explicit AM/PM / Arabic ص/م marker without minutes (e.g. "8 م", "الساعة 10 مساءً", "9 PM")
         val hourMeridiemRegex = Regex(
-            """(?:^|[\s(\[:"'\-])(\d{1,2})\s*(?:والنصف|ونصف|والربع|وربع)?\s*(AM|PM|am|pm|ص|م|صباحاً|صباحا|صباح|مساءً|مساءا|مساء|ليلاً|ليلا)(?:$|[\s)\],.\-،"'؛;])"""
+            """(?:^|[\s(\[:"'\-])(\d{1,2})\s*(?:والنصف|ونصف|والربع|وربع)?\s*(AM|PM|am|pm|ص|م|صباحاً|صباحا|صباح|مساءً|مساءا|مساء|ليلاً|ليلا)(?:$|[\s)\],\-،"'؛;])"""
         )
         val hm = hourMeridiemRegex.find(s)
         if (hm != null) {
@@ -1281,7 +1576,7 @@ object CompetitionNotificationManager {
             return ParsedClock(hour * 60 + minute, isoDate)
         }
 
-        // 3. Arabic ordinal hour words (e.g. "الساعة الثامنة مساءً", "التاسعة والنصف م")
+        // 4. Arabic ordinal hour words with explicit meridiem (e.g. "الساعة الثامنة مساءً", "العاشرة م")
         val ordinalRegex = Regex(
             """(الحادية\s*عشرة|الثانية\s*عشرة|الأولى|الاولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|السابعة|الثامنة|التاسعة|العاشرة)\s*(والنصف|ونصف|والربع|وربع)?\s*(ص|م|صباحاً|صباحا|صباح|مساءً|مساءا|مساء|ليلاً|ليلا)"""
         )
@@ -1360,7 +1655,11 @@ object CompetitionNotificationManager {
     }
 
     private fun extractIsoDate(s: String): String? {
-        return Regex("""\b(\d{4}-\d{2}-\d{2})\b""").find(s)?.groupValues?.getOrNull(1)
+        val m = Regex("""\b(20\d{2})-(\d{2})-(\d{2})\b""").find(s) ?: return null
+        val month = m.groupValues[2].toIntOrNull() ?: return null
+        val day = m.groupValues[3].toIntOrNull() ?: return null
+        if (month !in 1..12 || day !in 1..31) return null
+        return m.value
     }
 
     private fun extractHtmlAttr(tag: String, attr: String): String? {
@@ -1394,14 +1693,171 @@ object CompetitionNotificationManager {
         return null
     }
 
-    private fun deduplicateSlots(slots: List<ScheduledSlot>): List<ScheduledSlot> {
-        val seen = LinkedHashSet<String>()
-        val result = mutableListOf<ScheduledSlot>()
-        for (slot in slots) {
-            val key = "${slot.specificDate.orEmpty()}|${slot.startMinuteOfDay}|${slot.id}"
-            if (seen.add(key)) result.add(slot)
+    private fun isNoisePropertyName(name: String): Boolean {
+        val l = name.lowercase(Locale.ROOT)
+        return l.contains("timeout") ||
+            l.contains("countdown") ||
+            l.contains("interval") ||
+            l.contains("delay") ||
+            l.contains("winner") ||
+            l.contains("score") ||
+            l.contains("point") ||
+            l.contains("history") ||
+            l.contains("limit") ||
+            l.contains("expire") ||
+            l.contains("close") ||
+            l.contains("version") ||
+            l.contains("phone") ||
+            l.contains("sms")
+    }
+
+    private fun looksLikeHourKey(key: String): Boolean {
+        val l = key.lowercase(Locale.ROOT)
+        return l.contains("hour") || l.contains("start") || l.contains("open") || l.startsWith("q") || l.startsWith("s")
+    }
+
+    /**
+     * Collapses raw extracted items STRICTLY by (specificDate, startMinuteOfDay).
+     * Eliminates multi-day question-bank explosion (e.g. 90 entries across 30 days sharing the
+     * same 3 start times -> collapsed cleanly into 3 daily slots: السؤال الأول، الثاني، الثالث).
+     */
+    internal fun deduplicateAndNormalizeSlots(
+        rawSlots: List<ScheduledSlot>,
+        nowMs: Long = System.currentTimeMillis(),
+        maxPerDay: Int = MAX_DAILY_SLOTS_STRUCTURED
+    ): List<ScheduledSlot> {
+        if (rawSlots.isEmpty()) return emptyList()
+
+        val yesterdayIso = todayIsoDate(nowMs - 86_400_000L)
+        val valid = rawSlots.filter { slot ->
+            slot.startMinuteOfDay in 0 until 1440 &&
+                (slot.specificDate.isNullOrBlank() || slot.specificDate >= yesterdayIso)
         }
-        return result.sortedBy { it.startMinuteOfDay }
+        if (valid.isEmpty()) return emptyList()
+
+        val byDate = valid.groupBy { it.specificDate.orEmpty() }
+        val normalized = mutableListOf<ScheduledSlot>()
+
+        for ((dateKey, dateSlots) in byDate.entries.sortedBy { it.key }) {
+            val byMinute = dateSlots.groupBy { it.startMinuteOfDay }
+            if (byMinute.size > maxPerDay) {
+                Log.w(TAG, "Rejecting noisy schedule group date='${dateKey.ifEmpty { "daily" }}' with ${byMinute.size} distinct times (max=$maxPerDay)")
+                continue
+            }
+            val sortedMinutes = byMinute.keys.sorted()
+            val daySlotCount = sortedMinutes.size
+
+            for ((orderIdx, minute) in sortedMinutes.withIndex()) {
+                val dailyOrdinal = orderIdx + 1
+                val group = byMinute[minute].orEmpty()
+
+                val chosenTitle: String
+                val chosenQuestionKey: String?
+
+                if (group.size == 1) {
+                    val single = group[0]
+                    if (single.hasExplicitTitle && isCleanDailyTitle(single.title, daySlotCount)) {
+                        chosenTitle = single.title.trim()
+                        chosenQuestionKey = extractCleanQuestionKey(single.id, chosenTitle)
+                            ?.takeIf { isKeyWithinDailyRange(it, daySlotCount) }
+                    } else {
+                        chosenTitle = defaultQuestionLabel(dailyOrdinal)
+                        chosenQuestionKey = null
+                    }
+                } else {
+                    // Multiple raw items shared the exact same start time (e.g. 30-day bank collapsed to 1 daily time).
+                    val distinctExplicitTitles = group
+                        .filter { it.hasExplicitTitle && isCleanDailyTitle(it.title, daySlotCount) }
+                        .map { it.title.trim() }
+                        .distinct()
+                    if (distinctExplicitTitles.size == 1) {
+                        chosenTitle = distinctExplicitTitles[0]
+                        chosenQuestionKey = extractCleanQuestionKey(null, chosenTitle)
+                            ?.takeIf { isKeyWithinDailyRange(it, daySlotCount) }
+                    } else {
+                        chosenTitle = defaultQuestionLabel(dailyOrdinal)
+                        chosenQuestionKey = null
+                    }
+                }
+
+                normalized.add(
+                    ScheduledSlot(
+                        id = "slot_$minute",
+                        title = chosenTitle,
+                        startMinuteOfDay = minute,
+                        specificDate = dateKey.ifBlank { null },
+                        displayTime = formatDisplayTime(minute),
+                        realQuestionKey = chosenQuestionKey,
+                        hasExplicitTitle = true
+                    )
+                )
+            }
+        }
+
+        return normalized.sortedWith(compareBy<ScheduledSlot>({ it.specificDate.orEmpty() }, { it.startMinuteOfDay }))
+    }
+
+    /**
+     * Checks whether a title is a clean, genuine daily question label rather than a bank/cumulative
+     * number (such as "السؤال رقم 45" or "السؤال رقم 90" when the day only has 3 start times).
+     */
+    private fun isCleanDailyTitle(rawTitle: String, daySlotCount: Int): Boolean {
+        val t = normalizeArabicDigits(rawTitle).trim()
+        if (t.length < 2 || t.length > 60) return false
+        if (t.equals("سؤال المسابقة", ignoreCase = true)) return false
+        val numMatch = Regex("""(?:السؤال|سؤال|الجولة|Question|Round|Q)\s*(?:رقم\s*)?(\d+)""", RegexOption.IGNORE_CASE).find(t)
+        if (numMatch != null) {
+            val n = numMatch.groupValues[1].toIntOrNull() ?: return false
+            if (n < 1 || n > daySlotCount.coerceAtLeast(1) || n > MAX_DAILY_SLOTS_TEXT) return false
+        }
+        return true
+    }
+
+    private fun extractCleanQuestionKey(rawId: String?, explicitTitle: String?): String? {
+        val titleNorm = explicitTitle?.let { normalizeArabicDigits(it).trim() }.orEmpty()
+        if (titleNorm.isNotEmpty()) {
+            val ordinal = parseArabicOrdinalNumber(titleNorm)
+            if (ordinal != null) return "q$ordinal"
+            val numMatch = Regex("""(?:السؤال|سؤال|الجولة|Question|Round|Q)\s*(?:رقم\s*)?(\d{1,2})\b""", RegexOption.IGNORE_CASE).find(titleNorm)
+            if (numMatch != null) {
+                val n = numMatch.groupValues[1].toIntOrNull()
+                if (n != null && n in 1..MAX_DAILY_SLOTS_TEXT) return "q$n"
+            }
+        }
+        val idNorm = rawId?.let { normalizeArabicDigits(it).trim().lowercase(Locale.ROOT) }.orEmpty()
+        val idMatch = Regex("""^(?:q|question[_-]?|round[_-]?|slot[_-]?)(\d{1,2})$""").find(idNorm)
+        if (idMatch != null) {
+            val n = idMatch.groupValues[1].toIntOrNull()
+            if (n != null && n in 1..MAX_DAILY_SLOTS_TEXT) return "q$n"
+        }
+        return null
+    }
+
+    private fun isKeyWithinDailyRange(key: String, daySlotCount: Int): Boolean {
+        val n = Regex("""^q(\d+)$""").find(key)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: return true
+        return n in 1..daySlotCount.coerceAtLeast(1)
+    }
+
+    private fun parseArabicOrdinalNumber(text: String): Int? {
+        return when {
+            text.contains("الأول") || text.contains("الاول") || text.contains("الأولى") || text.contains("الاولى") -> 1
+            text.contains("الثاني") || text.contains("الثانية") -> 2
+            text.contains("الثالث") || text.contains("الثالثة") -> 3
+            text.contains("الرابع") || text.contains("الرابعة") -> 4
+            text.contains("الخامس") || text.contains("الخامسة") -> 5
+            text.contains("السادس") || text.contains("السادسة") -> 6
+            text.contains("السابع") || text.contains("السابعة") -> 7
+            text.contains("الثامن") || text.contains("الثامنة") -> 8
+            text.contains("التاسع") || text.contains("التاسعة") -> 9
+            text.contains("العاشر") || text.contains("العاشرة") -> 10
+            else -> null
+        }
+    }
+
+    private fun sanitizeFallbackAlarmTitle(rawTitle: String): String {
+        val trimmed = rawTitle.trim()
+        if (trimmed.isEmpty()) return "سؤال المسابقة"
+        return if (isCleanDailyTitle(trimmed, MAX_DAILY_SLOTS_TEXT)) trimmed else "سؤال المسابقة"
     }
 
     private fun defaultQuestionLabel(number: Int): String = when (number) {
@@ -1410,7 +1866,12 @@ object CompetitionNotificationManager {
         3 -> "السؤال الثالث"
         4 -> "السؤال الرابع"
         5 -> "السؤال الخامس"
-        else -> "السؤال رقم $number"
+        6 -> "السؤال السادس"
+        7 -> "السؤال السابع"
+        8 -> "السؤال الثامن"
+        9 -> "السؤال التاسع"
+        10 -> "السؤال العاشر"
+        else -> "سؤال المسابقة"
     }
 
     private fun formatDisplayTime(minuteOfDay: Int): String {
